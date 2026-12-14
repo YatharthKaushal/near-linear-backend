@@ -23,6 +23,7 @@ import { workspacesRouter } from "./modules/workspaces";
 export function createApp(): Express {
   const app = express();
 
+  app.set("trust proxy", env.TRUST_PROXY);
   app.use(requestId);
   app.use(
     pinoHttp({

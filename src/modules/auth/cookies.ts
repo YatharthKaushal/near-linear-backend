@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { isProduction } from "../../config/env";
+import { cookieSecure } from "../../config/env";
 
 export const ACCESS_TOKEN_COOKIE = "access_token";
 export const REFRESH_TOKEN_COOKIE = "refresh_token";
@@ -7,7 +7,7 @@ export const REFRESH_TOKEN_COOKIE = "refresh_token";
 const ACCESS_TOKEN_MAX_AGE_MS = 15 * 60 * 1000;
 
 /**
- * `secure: isProduction` rather than always-true — browsers silently refuse a `Secure` cookie
+ * `secure: cookieSecure` (= production unless COOKIE_SECURE overrides) rather than always-true — browsers silently refuse a `Secure` cookie
  * over plain http, which is how local dev runs. `sameSite: "lax"` is CSRF mitigation for this
  * same-origin deployment (docs/IMPLEMENTATION_PLAN.md §1): a cross-site `fetch`/XHR POST never
  * carries a Lax cookie, only a top-level GET navigation does, so the mutation endpoints stay safe
@@ -20,7 +20,7 @@ const ACCESS_TOKEN_MAX_AGE_MS = 15 * 60 * 1000;
 export function setAccessTokenCookie(res: Response, token: string): void {
   res.cookie(ACCESS_TOKEN_COOKIE, token, {
     httpOnly: true,
-    secure: isProduction,
+    secure: cookieSecure,
     sameSite: "lax",
     path: "/",
     maxAge: ACCESS_TOKEN_MAX_AGE_MS,
@@ -31,7 +31,7 @@ export function setAccessTokenCookie(res: Response, token: string): void {
 export function setRefreshTokenCookie(res: Response, token: string, expiresAt: Date): void {
   res.cookie(REFRESH_TOKEN_COOKIE, token, {
     httpOnly: true,
-    secure: isProduction,
+    secure: cookieSecure,
     sameSite: "lax",
     path: "/auth",
     expires: expiresAt,
