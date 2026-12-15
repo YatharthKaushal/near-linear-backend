@@ -1,4 +1,5 @@
-import { getEffectiveAttributes } from "../authz";
+import { McpServiceActor } from "../authz/serviceActor";
+import { ATTRIBUTE_CATALOGUE, getEffectiveAttributes } from "../authz";
 import { logger } from "../logger";
 import { checkAuthorized } from "./authorization";
 import { cascadeDelete } from "./cascade";
@@ -28,7 +29,9 @@ export async function applyTransactionBatch(
   transactions: TransactionData[],
   options: { stopOnFailure?: boolean } = {},
 ): Promise<MutationResponse> {
-  const effectiveAttributes = await getEffectiveAttributes(actor.userId, actor.workspaceId);
+  const effectiveAttributes = actor instanceof McpServiceActor
+    ? ATTRIBUTE_CATALOGUE.map(({ key }) => ({ key }))
+    : await getEffectiveAttributes(actor.userId, actor.workspaceId);
   const ordered = [...transactions].sort((a, b) => a.batchIndex - b.batchIndex);
 
   const rejected: Record<string, string> = {};

@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { authenticate, issuer, metadata, toolContext, availableWorkspaces, type Principal } from "./access";
+import { logger } from "../../core/logger";
 import { ToolError } from "./resolvers";
 import { MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION } from "./catalogue";
 import { zodShapeToJsonSchema } from "./jsonSchema";
@@ -50,7 +51,9 @@ async function handleOne(bag: Record<string, unknown>, principal: Principal): Pr
           name: tool.name,
           title: tool.title,
           description: tool.description,
-          inputSchema: zodShapeToJsonSchema(tool.inputSchema, true),
+          inputSchema: zodShapeToJsonSchema(
+            Object.fromEntries(Object.entries(tool.inputSchema).filter(([key]) => key !== "author")), true,
+          ),
         })),
       ],
     });
@@ -75,6 +78,10 @@ async function handleOne(bag: Record<string, unknown>, principal: Principal): Pr
       const args = params.arguments as Record<string, unknown> | undefined;
       const ctx = await toolContext(principal, args?.workspace);
       const { text, isError } = await runTool(name, args, ctx);
+      if (principal === "service") {
+        logger.info({ actor: ctx.actor.id, workspaceId: ctx.workspaceId,
+          tool: TOOLS.some(t => t.name === name) ? name : "unknown", isError }, "MCP service operation");
+      }
       return jsonRpcResult(id, { content: [{ type: "text", text }], isError });
     } catch (error) {
       if (!(error instanceof ToolError)) throw error;

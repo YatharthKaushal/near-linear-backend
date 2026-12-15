@@ -1,3 +1,4 @@
+import { capabilities } from "./capabilities";
 import express, { Router, type Request, type Response, type RequestHandler } from "express";
 import { createHash } from "node:crypto";
 import { model, Schema, isObjectIdOrHexString } from "mongoose";
@@ -129,7 +130,7 @@ mcpAuth.use((req, res, next) => {
 mcpAuth.get("/grants", route(async (req, res) => {
   const data = await Grant.find({ userId: req.actor!.userId,
     $or: [{ kind: "key" }, { expiresAt: { $gt: new Date() } }] })
-    .select("name kind createdAt lastUsedAt").sort({ createdAt: -1 }).lean();
+    .select("name kind createdAt lastUsedAt suffix expiresAt").sort({ createdAt: -1 }).lean();
   res.json({ data });
 }));
 mcpAuth.delete("/grants/:id", route(async (req, res) => {
@@ -150,14 +151,49 @@ function routeMembership(req: Request, res: Response, next: express.NextFunction
     else next(error);
   });
 }
-mcpAuth.post("/keys", route(async (req, res) => {
-  const name = z.string().trim().min(1).max(80).safeParse(req.body?.name);
-  if (!name.success) return fail(res);
+mcpAuth.get("/capabilities", route(async (req, res) => {
+  res.json({ data: await capabilities(req.actor!) });
+}));
+
+const keyName = z.string().trim().min(1).max(80);
+const keyOptions = z.object({
+  name: keyName,
+  days: z.union([z.literal(30), z.literal(90), z.literal(365)]).optional(),
+});
+function newKey() {
   const key = secret("key");
+  return { key, fields: { accessHash: digest(key), suffix: key.slice(-4) } };
+}
+mcpAuth.post("/keys", route(async (req, res) => {
+  const input = keyOptions.safeParse(req.body);
+  if (!input.success) return fail(res);
   const { userId, workspaceId } = req.actor!;
-  await Grant.create({ userId, workspaceId, kind: "key", name: name.data, accessHash: digest(key) });
+  const { name, days } = input.data;
+  const { key, fields } = newKey();
+  await Grant.create({ userId, workspaceId, kind: "key", name, ...fields,
+    expiresAt: days ? expiry(days * 86400) : undefined });
   res.status(201).json({ key });
 }));
+
+mcpAuth.patch("/keys/:id", route(async (req, res) => {
+  const name = keyName.safeParse(req.body?.name);
+  if (!isObjectIdOrHexString(req.params.id) || !name.success) return fail(res);
+  const result = await Grant.updateOne({ _id: req.params.id, userId: req.actor!.userId, kind: "key" },
+    { $set: { name: name.data } });
+  res.sendStatus(result.matchedCount ? 204 : 404);
+}));
+
+mcpAuth.post("/keys/:id/rotate", route(async (req, res) => {
+  if (!isObjectIdOrHexString(req.params.id)) return fail(res);
+  const { key, fields } = newKey();
+  const result = await Grant.findOneAndUpdate({
+    _id: req.params.id, userId: req.actor!.userId, kind: "key",
+    $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+  }, { $set: { ...fields, createdAt: new Date() }, $unset: { lastUsedAt: 1 } });
+  if (!result) { res.sendStatus(404); return; }
+  res.json({ key });
+}));
+
 mcpAuth.post("/consent", route(async (req, res) => {
   const body = req.body;
   const { userId, workspaceId } = req.actor!;

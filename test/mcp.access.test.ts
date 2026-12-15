@@ -29,7 +29,7 @@ function memory(name: string) {
   function find(filter: any) {
     return rows.find(row => Object.entries(filter).every(([k, v]: any) => {
       if (k === "$or") return v.some((part: any) => Object.entries(part).every(([key, val]: any) =>
-        val.$gt ? row[key] > val.$gt : row[key] === val));
+        val == null ? row[key] == null : val.$gt ? row[key] > val.$gt : row[key] === val));
       if (v.$gt) return row[k] > v.$gt;
       return Array.isArray(row[k]) ? row[k].includes(v) : String(row[k]) === String(v);
     }));
@@ -56,9 +56,10 @@ function memory(name: string) {
 describe("MCP personal authentication", () => {
   let cookie: string;
   let grants: any[];
-  const saved = env.MCP_TOKEN;
+  const service = "pms_service_" + "a".repeat(64);
+  const saved = env.MCP_SERVICE_SHA256;
   beforeEach(async () => {
-    env.MCP_TOKEN = "shared-test";
+    env.MCP_SERVICE_SHA256 = createHash("sha256").update(service).digest("hex");
     grants = memory(Grant.modelName);
     memory("McpClient");
     memory("McpAuthorization");
@@ -68,18 +69,58 @@ describe("MCP personal authentication", () => {
     vi.spyOn(UserModel, "distinct").mockResolvedValue(["one", "two", "removed"]);
     vi.spyOn(WorkspaceMembershipModel, "distinct").mockResolvedValue(["removed"]);
     vi.spyOn(WorkspaceModel, "find").mockImplementation(((q: any) => ({
-      lean: async () => q.id.$in.filter((id: string) => !q.id.$nin.includes(id)).map((id: string) => ({ id, slug: id, name: id })),
+      lean: async () => (q.id?.$in ?? ["one", "two", "removed"]).filter((id: string) => !q.id?.$nin.includes(id)).map((id: string) => ({ id, slug: id, name: id })),
     })) as any);
     vi.spyOn(UserModel, "findOne").mockReturnValue({ lean: async () => ({ id: "alice", displayName: "Alice" }) } as any);
   });
-  afterEach(() => { vi.restoreAllMocks(); env.MCP_TOKEN = saved; });
+  afterEach(() => { vi.restoreAllMocks(); env.MCP_SERVICE_SHA256 = saved; });
 
-  it("discovers PMS, keeps shared access and rejects unknown credentials", async () => {
+  it("discovers PMS, retires shared access and rejects unknown credentials", async () => {
     const denied = await rpc("invalid").expect(401);
     expect(denied.headers["www-authenticate"]).toContain(metadata);
     expect((await request(app).get(metadata)).body.resource).toBe(resource);
-    await rpc("shared-test").expect(200);
+    await rpc("shared-test").expect(401);
     await request(app).post("/auth/mcp/register").send({ redirect_uris: [callback + ".evil"] }).expect(400);
+  });
+
+  it("requires explicit service workspace, attributes writes and includes non-member workspaces", async () => {
+    const list = await rpc(service, "tools/call", { name: "list_workspaces" });
+    expect(list.body.result.content[0].text).toContain("removed");
+    const missing = await rpc(service, "tools/call", { name: "list_teams" });
+    expect(missing.body.result.isError).toBe(true);
+    vi.spyOn(TeamModel, "find").mockReturnValue({ lean: async () => [] } as any);
+    const write = vi.spyOn(TeamModel, "updateOne").mockResolvedValue({} as any);
+    vi.spyOn(WorkflowStateModel, "updateOne").mockResolvedValue({} as any);
+    vi.spyOn(sync, "recordAction").mockResolvedValue(1);
+    for (const workspace of ["one", "removed"]) {
+      const result = await rpc(service, "tools/call", { name: "create_team", arguments: { workspace, name: "Tech" } });
+      expect(result.body.result.isError).toBe(false);
+    }
+    expect(JSON.stringify(write.mock.calls)).toContain("ninehawk:mcp-service");
+  });
+
+  it("rotates a key atomically, preserves expiry and rejects expired credentials", async () => {
+    const { body } = await request(app).post("/auth/mcp/keys").set("Origin", issuer).set("Cookie", cookie)
+      .send({ name: "CLI", days: 30 }).expect(201);
+    const path = "/auth/mcp/keys/" + grants[0]._id + "/rotate";
+    expect(grants[0].suffix).toBe(body.key.slice(-4));
+    const until = grants[0].expiresAt;
+    const rotated = await request(app).post(path).set("Origin", issuer).set("Cookie", cookie).expect(200);
+    await rpc(body.key).expect(401);
+    await rpc(rotated.body.key).expect(200);
+    expect(grants[0].expiresAt).toEqual(until);
+    grants[0].expiresAt = new Date(0);
+    await rpc(rotated.body.key).expect(401);
+    await request(app).post(path).set("Origin", issuer).set("Cookie", cookie).expect(404);
+  });
+
+  it("reflects changes in live permissions and scoped grants", async () => {
+    const rights = vi.spyOn(permissions, "getEffectiveAttributes");
+    for (const access of ["Allowed", "Restricted", "Denied"]) {
+      rights.mockResolvedValue(access === "Denied" ? [] : [{ key: "issue:update", scopeTeamId: access === "Restricted" ? "tech" : undefined }]);
+      const { body } = await request(app).get("/auth/mcp/capabilities").set("Cookie", cookie).expect(200);
+      expect(body.data.find((r: any) => r.name === "update_issue").access).toBe(access);
+    }
   });
 
   it("binds a hashed key to its owner, filters workspaces and revokes immediately", async () => {

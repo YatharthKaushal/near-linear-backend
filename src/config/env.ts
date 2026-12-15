@@ -38,8 +38,7 @@ const envSchema = z.object({
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
 
   // MCP server (Phase 13)
-  MCP_TOKEN: z.string().optional(),
-  MCP_ACTOR: z.string().optional(),
+  MCP_SERVICE_SHA256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 
   // Integrations webhook (Phase 12). Routing rules/connections live in Mongo now (task 3),
   // not an env var — INTEGRATIONS_RULES from earlier phases' planning is retired.

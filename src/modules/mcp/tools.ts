@@ -14,6 +14,7 @@
  *     `name-slug-<12hex>` when the client omits one, so this just omits it.
  */
 
+import { McpServiceActor } from "../../core/authz/serviceActor";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { applyTransactionBatch } from "../../core/sync-engine/applyTransactionBatch";
@@ -38,7 +39,6 @@ import {
   defaultStateFor,
   isStateCategory,
   norm,
-  resolveActor,
   resolveLabels,
   resolvePriority,
   resolveProject,
@@ -52,8 +52,12 @@ import {
 } from "./resolvers";
 
 export interface ToolContext {
-  actor?: { id: string; displayName: string };
+  actor: { id: string; displayName: string };
   workspaceId: string;
+}
+
+function mutationActor({ actor, workspaceId }: ToolContext) {
+  return actor instanceof McpServiceActor ? actor : { userId: actor.id, workspaceId };
 }
 
 export interface ToolDefinition {
@@ -185,7 +189,7 @@ const createTeamTool = defineTool({
       throw new ToolError(`A team named "${name}" already exists. Use list_teams instead.`);
     }
 
-    const actor = ctx.actor ?? await resolveActor(ctx.workspaceId);
+    const actor = ctx.actor;
     const sortOrder = existing.reduce((max, team) => Math.max(max, team.sortOrder), -1) + 1;
     const teamId = randomUUID();
     const now = new Date().toISOString();
@@ -231,7 +235,7 @@ const createTeamTool = defineTool({
         status: "executing",
       })),
     ];
-    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
+    const result = await applyTransactionBatch(mutationActor(ctx), transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not create the team");
@@ -416,7 +420,7 @@ const createIssueTool = defineTool({
   },
   async run(args, ctx) {
     const team = await resolveTeam(ctx.workspaceId, args.team);
-    const actor = ctx.actor ?? await resolveActor(ctx.workspaceId);
+    const actor = ctx.actor;
     const state =
       args.state !== undefined
         ? await resolveState(ctx.workspaceId, team.id, args.state)
@@ -471,7 +475,7 @@ const createIssueTool = defineTool({
       },
     ];
 
-    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
+    const result = await applyTransactionBatch(mutationActor(ctx), transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not create the issue");
@@ -507,7 +511,7 @@ const updateIssueTool = defineTool({
     const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
     if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
 
-    const actor = ctx.actor ?? await resolveActor(ctx.workspaceId);
+    const actor = ctx.actor;
     const changes: Record<string, unknown> = {};
     const notes: string[] = [];
 
@@ -584,7 +588,7 @@ const updateIssueTool = defineTool({
         status: "executing",
       },
     ];
-    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
+    const result = await applyTransactionBatch(mutationActor(ctx), transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not update the issue");
@@ -599,14 +603,14 @@ const addCommentTool = defineTool({
   inputSchema: {
     identifier: z.string().min(1).describe('Issue identifier, e.g. "TRENDZO-37"'),
     body: z.string().min(1).describe("Comment text (markdown)"),
-    author: z.string().min(1).optional().describe("Legacy shared connector only. Omit for personal connections."),
+    author: z.string().min(1).optional().describe("Omit. The authenticated account is always the author."),
   },
   async run(args, ctx) {
     const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
     if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
 
-    if (ctx.actor && args.author !== undefined) throw new ToolError("Omit author. Comments use your PMS account.");
-    const author = ctx.actor ?? (args.author !== undefined ? await resolveUser(ctx.workspaceId, args.author) : await resolveActor(ctx.workspaceId));
+    if (args.author !== undefined) throw new ToolError("Omit author. Comments use your PMS account.");
+    const author = ctx.actor;
     const now = new Date().toISOString();
     const commentId = randomUUID();
 
@@ -621,21 +625,9 @@ const addCommentTool = defineTool({
         createdAt: now,
         status: "executing",
       },
-      {
-        id: randomUUID(),
-        kind: "update",
-        modelName: "Issue",
-        modelId: issue.id,
-        payload: { updatedAt: now },
-        batchIndex: 1,
-        createdAt: now,
-        status: "executing",
-      },
     ];
-    // A guest may comment without permission to edit the parent issue.
-    if (ctx.actor) transactions.splice(1);
     // Phase 10's commentAfterApply hook generates the "commented" Activity itself.
-    const result = await applyTransactionBatch({ userId: author.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
+    const result = await applyTransactionBatch(mutationActor(ctx), transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not add the comment");
@@ -664,7 +656,7 @@ const createProjectTool = defineTool({
   async run(args, ctx) {
     const teams = await Promise.all((args.teams ?? []).map((hint) => resolveTeam(ctx.workspaceId, hint)));
     const lead = args.lead !== undefined ? await resolveUser(ctx.workspaceId, args.lead) : undefined;
-    const actor = ctx.actor ?? await resolveActor(ctx.workspaceId);
+    const actor = ctx.actor;
 
     const projectId = randomUUID();
     const activityId = randomUUID();
@@ -716,7 +708,7 @@ const createProjectTool = defineTool({
       },
     ];
 
-    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
+    const result = await applyTransactionBatch(mutationActor(ctx), transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not create the project");

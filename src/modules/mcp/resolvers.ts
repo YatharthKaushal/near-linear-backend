@@ -7,7 +7,6 @@
  * same way `emailPasswordAuth.signup` and Phase 12's webhook fallback already do.
  */
 
-import { env } from "../../config/env";
 import { IssueModel } from "../issues";
 import { LabelModel } from "../labels";
 import { ProjectModel } from "../projects";
@@ -212,21 +211,6 @@ export function resolvePriority(input: number | string): number {
     throw new ToolError(`Unknown priority "${input}". Use 0–4 or urgent/high/medium/low/none`);
   }
   return word;
-}
-
-/**
- * The account writes are attributed to (§11.3) — `MCP_ACTOR` overrides (by name/email/id), else
- * the workspace's first member. A real deployment would authenticate the MCP client and use its
- * identity instead; `MutationRequest` carries no authenticated actor (§6.6).
- */
-export async function resolveActor(workspaceId: string): Promise<UserDoc> {
-  const configured = env.MCP_ACTOR;
-  if (configured !== undefined && configured !== "") {
-    return resolveUser(workspaceId, configured);
-  }
-  const first = await UserModel.findOne({ workspaceId }).lean<UserDoc | null>();
-  if (!first) throw new ToolError("This workspace has no members, so there is nobody to attribute the write to");
-  return first;
 }
 
 export async function stateName(workspaceId: string, stateId: string): Promise<string> {

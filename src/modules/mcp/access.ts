@@ -2,7 +2,7 @@ import { Schema, model } from "mongoose";
 import { timingSafeEqual } from "node:crypto";
 import { env } from "../../config/env";
 import { generateRefreshToken, hashRefreshToken as digest } from "../auth/tokens";
-import { getSoleWorkspaceOrThrow } from "../auth/emailPasswordAuth";
+import { McpServiceActor } from "../../core/authz/serviceActor";
 import { WorkspaceModel } from "../workspaces/model";
 import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
 import { UserModel } from "../users";
@@ -22,6 +22,7 @@ const schema = new Schema({
   accessHash: { type: String, required: true, unique: true },
   createdAt: { type: Date, default: Date.now },
   lastUsedAt: Date,
+  suffix: String,
   clientId: String,
   accessExpiresAt: Date,
   refreshHash: { type: String, unique: true, sparse: true },
@@ -30,27 +31,27 @@ const schema = new Schema({
 }, { versionKey: false });
 export const Grant = model("McpGrant", schema);
 
-export type Principal = { userId: string; workspaceId: string } | "legacy";
+export type Principal = { userId: string; workspaceId: string } | "service";
 export async function authenticate(header = ""): Promise<Principal | null> {
   const token = /^Bearer\s+(\S+)$/i.exec(header.trim())?.[1];
   if (!token) return null;
-  if (env.MCP_TOKEN && timingSafeEqual(Buffer.from(digest(token)), Buffer.from(digest(env.MCP_TOKEN)))) {
-    return "legacy";
+  if (env.MCP_SERVICE_SHA256 && /^pms_service_[a-f0-9]{64}$/.test(token) &&
+      timingSafeEqual(Buffer.from(digest(token)), Buffer.from(env.MCP_SERVICE_SHA256))) {
+    return "service";
   }
   if (!/^pms_(key|access)_[a-f0-9]{64}$/.test(token)) return null;
   const now = new Date();
   const grant = await Grant.findOneAndUpdate({
     accessHash: digest(token),
-    $or: [{ kind: "key" }, { kind: "oauth", accessExpiresAt: { $gt: now }, expiresAt: { $gt: now } }],
+    $or: [{ kind: "key", expiresAt: null }, { kind: "key", expiresAt: { $gt: now } }, { kind: "oauth", accessExpiresAt: { $gt: now }, expiresAt: { $gt: now } }],
   }, { $set: { lastUsedAt: now } }).lean();
   return grant && { userId: grant.userId, workspaceId: grant.workspaceId };
 }
 
 type Workspace = { id: string; slug: string; name: string };
 export async function availableWorkspaces(principal: Principal): Promise<Workspace[]> {
-  if (principal === "legacy") {
-    const { id } = await getSoleWorkspaceOrThrow();
-    return WorkspaceModel.find({ id, workspaceId: id }).lean<Workspace[]>();
+  if (principal === "service") {
+    return WorkspaceModel.find({ $expr: { $eq: ["$id", "$workspaceId"] } }, "id name slug").lean<Workspace[]>();
   }
   const { userId } = principal;
   // Match the app's membership gate, including pre-membership profiles.
@@ -60,18 +61,21 @@ export async function availableWorkspaces(principal: Principal): Promise<Workspa
   ]);
   return WorkspaceModel.find({
     id: { $in: profiles, $nin: blocked }, $expr: { $eq: ["$id", "$workspaceId"] },
-  }).lean<Workspace[]>();
+  }, "id name slug").lean<Workspace[]>();
 }
 
 export async function toolContext(principal: Principal, selector: unknown) {
   const workspaces = await availableWorkspaces(principal);
+  if (principal === "service" && selector === undefined && workspaces.length !== 1) {
+    throw new ToolError("Specify a workspace from list_workspaces.");
+  }
   const hint = selector === undefined
-    ? (principal === "legacy" ? workspaces[0]?.id : principal.workspaceId)
+    ? (principal === "service" ? workspaces[0]?.id : principal.workspaceId)
     : selector;
   const workspace = workspaces.find(w => w.id === hint) ?? workspaces.find(w => w.slug === hint);
   if (!workspace) throw new ToolError("Workspace unavailable. Use list_workspaces and specify an active workspace.");
   const workspaceId = workspace.id;
-  if (principal === "legacy") return { workspaceId };
+  if (principal === "service") return { workspaceId, actor: new McpServiceActor(workspaceId) };
   const actor = await UserModel.findOne({ workspaceId, id: principal.userId }).lean<{ id: string; displayName: string } | null>();
   if (!actor) throw new ToolError("Workspace unavailable.");
   return { workspaceId, actor };

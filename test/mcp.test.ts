@@ -1,9 +1,10 @@
+import { env } from "../src/config/env";
 import { randomUUID } from "node:crypto";
 import request from "supertest";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { connectDb, disconnectDb } from "../src/config/db";
-import { env } from "../src/config/env";
+import { Grant, digest, secret } from "../src/modules/mcp/access";
 import { AttributeAssignmentModel, AttributeModel, RoleAssignmentModel, assignSystemRole } from "../src/core/authz";
 import { SyncActionModel } from "../src/core/sync-engine/models";
 import { ActivityModel } from "../src/modules/activities";
@@ -14,14 +15,9 @@ import { TeamModel } from "../src/modules/teams";
 import { UserModel } from "../src/modules/users";
 import { WorkflowStateModel } from "../src/modules/workflow-states";
 
-/**
- * Phase 13 acceptance tests (docs/IMPLEMENTATION_PLAN.md): JSON-RPC envelope handling (§11.7's
- * error table), the bearer-token gate, and all tools against a disposable team/states/bot-actor
- * (never the shared seeded team). Every tool call resolves to the sole real workspace
- * (`getSoleWorkspaceOrThrow`) — see workspaces.create.test.ts's `cleanupWorkspace` fix, which
- * keeps that invariant from being violated for anywhere near this suite's full runtime.
- */
+// Exercise a regular user's MCP key against a disposable team in the seeded workspace.
 
+const tokenValue = secret("key");
 const WORKSPACE_ID = "ws-synquic";
 const TEAM_ID = `test-team-${randomUUID()}`;
 const TEAM_KEY = `TMX${randomUUID().slice(0, 6).toUpperCase()}`;
@@ -72,21 +68,19 @@ describe("MCP server (Phase 13)", () => {
     });
     await assignSystemRole(botUserId, WORKSPACE_ID, "member");
     // "member"'s default attributes (core/authz/catalogue.ts) don't include project:manage —
-    // create_project needs it, same as any real MCP_ACTOR deployment would need to grant directly
+    // create_project needs it, the same as a personal key owner would need directly
     // (Phase 11's admin API) since "member" is deliberately the least-privileged default.
     const projectManage = await AttributeModel.findOne({ key: "project:manage" }).lean<{ _id: unknown }>();
     await AttributeAssignmentModel.create({ userId: botUserId, attributeId: projectManage._id, workspaceId: WORKSPACE_ID });
-    env.MCP_ACTOR = botUserId;
-    env.MCP_TOKEN = "test-mcp-token";
+    await Grant.create({ userId: botUserId, workspaceId: WORKSPACE_ID, kind: "key", name: "test", accessHash: digest(tokenValue) });
   });
 
   afterAll(async () => {
-    env.MCP_ACTOR = undefined;
-    env.MCP_TOKEN = undefined;
+    await Grant.deleteMany({ userId: botUserId });
     await Promise.all([
       TeamModel.deleteOne({ id: TEAM_ID, workspaceId: WORKSPACE_ID }),
       TeamModel.deleteMany({ id: { $in: createdTeamIds }, workspaceId: WORKSPACE_ID }),
-      WorkflowStateModel.deleteMany({ teamId: TEAM_ID, workspaceId: WORKSPACE_ID }),
+      WorkflowStateModel.deleteMany({ teamId: { $in: [TEAM_ID, ...createdTeamIds] }, workspaceId: WORKSPACE_ID }),
       WorkflowStateModel.deleteMany({ id: { $in: createdStateIds }, workspaceId: WORKSPACE_ID }),
       IssueModel.deleteMany({ id: { $in: createdIssueIds } }),
       ActivityModel.deleteMany({ issueId: { $in: createdIssueIds } }),
@@ -103,11 +97,8 @@ describe("MCP server (Phase 13)", () => {
     await disconnectDb();
   });
 
-  afterEach(() => {
-    env.MCP_TOKEN = "test-mcp-token";
-  });
 
-  function rpc(body: unknown, token = "test-mcp-token") {
+  function rpc(body: unknown, token = tokenValue) {
     return request(app)
       .post("/api/mcp")
       .set("Content-Type", "application/json")
@@ -151,15 +142,34 @@ describe("MCP server (Phase 13)", () => {
     });
   });
 
+  it("resolves the server service identity independently of the personal grant", async () => {
+    const original = env.MCP_SERVICE_SHA256;
+    const token = secret("service");
+    env.MCP_SERVICE_SHA256 = digest(token);
+    try {
+      const args = { workspace: WORKSPACE_ID, name: "Service " + randomUUID(), key: "Z" + randomUUID().slice(0, 4).toUpperCase() };
+      const body = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "create_team", arguments: args } };
+      const denied = await rpc(body, tokenValue);
+      expect(denied.body.result.isError).toBe(true);
+      const created = await rpc(body, token);
+      expect(created.body.result.isError).toBe(false);
+      const row = await TeamModel.findOne({ workspaceId: WORKSPACE_ID, key: args.key }).lean();
+      if (row) createdTeamIds.push(row.id);
+      expect(row?.memberIds).toEqual(["ninehawk:mcp-service"]);
+      env.MCP_SERVICE_SHA256 = undefined;
+      await rpc(body, token).expect(401);
+    } finally {
+      env.MCP_SERVICE_SHA256 = original;
+    }
+  });
+
   describe("bearer token gate (§11.3)", () => {
-    it("requires personal credentials when MCP_TOKEN is unset", async () => {
-      env.MCP_TOKEN = undefined;
-      const res = await rpc({ jsonrpc: "2.0", id: 1, method: "ping" });
+    it("rejects the retired shared credential", async () => {
+      const res = await rpc({ jsonrpc: "2.0", id: 1, method: "ping" }, "test-mcp-token");
       expect(res.status).toBe(401);
     });
 
-    it("rejects a missing/wrong token once MCP_TOKEN is set", async () => {
-      env.MCP_TOKEN = "test-mcp-token";
+    it("rejects a missing/wrong token", async () => {
       const missing = await rpc({ jsonrpc: "2.0", id: 1, method: "ping" }, "");
       expect(missing.status).toBe(401);
       expect(missing.body.error.code).toBe(-32001);
@@ -174,11 +184,10 @@ describe("MCP server (Phase 13)", () => {
     });
 
     it("accepts the correct bearer token", async () => {
-      env.MCP_TOKEN = "test-mcp-token";
       const res = await request(app)
         .post("/api/mcp")
         .set("Content-Type", "application/json")
-        .set("Authorization", "Bearer test-mcp-token")
+        .set("Authorization", "Bearer " + tokenValue)
         .send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }));
       expect(res.status).toBe(200);
       expect(res.body.result).toEqual({});
