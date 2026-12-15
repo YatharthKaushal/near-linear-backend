@@ -16,7 +16,7 @@ import { WorkflowStateModel } from "../src/modules/workflow-states";
 
 /**
  * Phase 13 acceptance tests (docs/IMPLEMENTATION_PLAN.md): JSON-RPC envelope handling (§11.7's
- * error table), the bearer-token gate, and all 9 tools against a disposable team/states/bot-actor
+ * error table), the bearer-token gate, and all tools against a disposable team/states/bot-actor
  * (never the shared seeded team). Every tool call resolves to the sole real workspace
  * (`getSoleWorkspaceOrThrow`) — see workspaces.create.test.ts's `cleanupWorkspace` fix, which
  * keeps that invariant from being violated for anywhere near this suite's full runtime.
@@ -35,6 +35,8 @@ describe("MCP server (Phase 13)", () => {
   const createdIssueIds: string[] = [];
   const createdProjectIds: string[] = [];
   const createdCommentIds: string[] = [];
+  const createdTeamIds: string[] = [];
+  const createdStateIds: string[] = [];
 
   beforeAll(async () => {
     await connectDb();
@@ -82,14 +84,16 @@ describe("MCP server (Phase 13)", () => {
     env.MCP_TOKEN = undefined;
     await Promise.all([
       TeamModel.deleteOne({ id: TEAM_ID, workspaceId: WORKSPACE_ID }),
+      TeamModel.deleteMany({ id: { $in: createdTeamIds }, workspaceId: WORKSPACE_ID }),
       WorkflowStateModel.deleteMany({ teamId: TEAM_ID, workspaceId: WORKSPACE_ID }),
+      WorkflowStateModel.deleteMany({ id: { $in: createdStateIds }, workspaceId: WORKSPACE_ID }),
       IssueModel.deleteMany({ id: { $in: createdIssueIds } }),
       ActivityModel.deleteMany({ issueId: { $in: createdIssueIds } }),
       ActivityModel.deleteMany({ projectId: { $in: createdProjectIds } }),
       CommentModel.deleteMany({ id: { $in: createdCommentIds } }),
       ProjectModel.deleteMany({ id: { $in: createdProjectIds } }),
       SyncActionModel.deleteMany({
-        modelId: { $in: [...createdIssueIds, ...createdProjectIds, ...createdCommentIds] },
+        modelId: { $in: [...createdIssueIds, ...createdProjectIds, ...createdCommentIds, ...createdTeamIds, ...createdStateIds] },
       }),
       UserModel.deleteOne({ id: botUserId }),
       RoleAssignmentModel.deleteMany({ userId: botUserId }),
@@ -199,12 +203,13 @@ describe("MCP server (Phase 13)", () => {
       expect(typeof res.body.result.instructions).toBe("string");
     });
 
-    it("tools/list reports all 9 tools with valid JSON schemas", async () => {
+    it("tools/list reports create_team with its required name", async () => {
       const res = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" });
       expect(res.status).toBe(200);
       const names = res.body.result.tools.map((t: { name: string }) => t.name);
       expect(names).toEqual([
         "list_teams",
+        "create_team",
         "list_projects",
         "list_issues",
         "get_issue",
@@ -217,6 +222,51 @@ describe("MCP server (Phase 13)", () => {
       for (const tool of res.body.result.tools) {
         expect(tool.inputSchema.type).toBe("object");
       }
+      const createTeam = res.body.result.tools.find((tool: { name: string }) => tool.name === "create_team");
+      expect(createTeam.inputSchema.required).toEqual(["name"]);
+    });
+  });
+
+  describe("create_team", () => {
+    it("requires team management permission, then creates a team and six usable states", async () => {
+      const key = `MC${randomUUID().slice(0, 3).toUpperCase()}`;
+      const input = { name: `MCP Team ${key}`, key: key.toLowerCase(), description: "Created through MCP" };
+      const denied = await call("create_team", input);
+      expect(denied.body.result.isError).toBe(true);
+      expect(denied.body.result.content[0].text).toContain("Not authorized to create Team");
+
+      const teamManage = await AttributeModel.findOne({ key: "team:manage" }).lean<{ _id: unknown }>();
+      await AttributeAssignmentModel.create({ userId: botUserId, attributeId: teamManage._id, workspaceId: WORKSPACE_ID });
+
+      const created = await call("create_team", input);
+      expect(created.body.result.isError).toBe(false);
+      expect(created.body.result.content[0].text).toContain(`Created team "${input.name}" (${key})`);
+      const team = await TeamModel.findOne({ workspaceId: WORKSPACE_ID, key }).lean<{
+        id: string; name: string; description: string; memberIds: string[]; issueCounter: number;
+      } | null>();
+      expect(team).toMatchObject({ name: input.name, description: input.description, memberIds: [botUserId], issueCounter: 1 });
+      createdTeamIds.push(team!.id);
+
+      const states = await WorkflowStateModel.find({ workspaceId: WORKSPACE_ID, teamId: team!.id })
+        .sort({ category: 1, position: 1 })
+        .lean<{ id: string; name: string }[]>();
+      expect(states).toHaveLength(6);
+      expect(states.map((state) => state.name)).toContain("Backlog");
+      createdStateIds.push(...states.map((state) => state.id));
+      expect(await SyncActionModel.countDocuments({ modelId: { $in: [team!.id, ...createdStateIds] }, action: "I" }))
+        .toBe(7);
+
+      const issueResult = await call("create_issue", { team: key, title: "Issue in new team" });
+      expect(issueResult.body.result.isError).toBe(false);
+      expect(issueResult.body.result.content[0].text).toContain(`Created ${key}-1`);
+      const issue = await IssueModel.findOne({ workspaceId: WORKSPACE_ID, identifier: `${key}-1` })
+        .lean<{ id: string; teamId: string } | null>();
+      expect(issue).toMatchObject({ teamId: team!.id });
+      createdIssueIds.push(issue!.id);
+
+      const duplicate = await call("create_team", { name: "Another name", key });
+      expect(duplicate.body.result.isError).toBe(true);
+      expect(duplicate.body.result.content[0].text).toContain("already in use");
     });
   });
 

@@ -1,5 +1,5 @@
 /**
- * The 9 MCP tools (docs/IMPLEMENTATION_PLAN.md Phase 13, frontend/BACKEND_API.md §11.5), ported
+ * The original MCP tools (docs/IMPLEMENTATION_PLAN.md Phase 13, frontend/BACKEND_API.md §11.5) were ported
  * from frontend/src/server/mcp/tools.ts against this backend's real MongoDB collections instead of
  * the reference's in-memory `ServerSyncStore`, and through this backend's real
  * `applyTransactionBatch` (Phase 6) for every write instead of a bespoke in-memory `applyMutation`.
@@ -24,6 +24,12 @@ import { LabelModel } from "../labels";
 import { ProjectModel } from "../projects";
 import { TeamModel } from "../teams";
 import { WorkflowStateModel } from "../workflow-states";
+import {
+  DEFAULT_TEAM_COLOR,
+  DEFAULT_TEAM_ICON,
+  DEFAULT_TEAM_STATES,
+  deriveWorkspaceTeamKey,
+} from "../workspaces/defaultTeam";
 import { toolDoc } from "./catalogue";
 import {
   PRIORITY_LABELS,
@@ -151,6 +157,85 @@ const listTeamsTool = defineTool({
       }),
     );
     return bullets(lines, "This workspace has no teams yet.");
+  },
+});
+
+const createTeamTool = defineTool({
+  name: "create_team",
+  inputSchema: {
+    name: z.string().min(1).max(100).describe("Team name"),
+    key: z.string().min(2).max(5).optional().describe("Unique 2–5 character key, e.g. TECH. Omit to derive from name."),
+    description: z.string().max(1000).optional().describe("Optional team description"),
+  },
+  async run(args, ctx) {
+    const name = args.name.trim();
+    if (!name) throw new ToolError("Team name cannot be blank");
+    const key = (args.key ?? deriveWorkspaceTeamKey(name)).trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9]{1,4}$/.test(key)) {
+      throw new ToolError("Team key must be 2–5 letters/numbers and start with a letter");
+    }
+
+    const existing = await TeamModel.find({ workspaceId: ctx.workspaceId })
+      .lean<{ key: string; name: string; sortOrder: number }[]>();
+    if (existing.some((team) => norm(team.key) === norm(key))) {
+      throw new ToolError(`Team key ${key} is already in use. Choose another key or use list_teams.`);
+    }
+    if (existing.some((team) => norm(team.name) === norm(name))) {
+      throw new ToolError(`A team named "${name}" already exists. Use list_teams instead.`);
+    }
+
+    const actor = await resolveActor(ctx.workspaceId);
+    const sortOrder = existing.reduce((max, team) => Math.max(max, team.sortOrder), -1) + 1;
+    const teamId = randomUUID();
+    const now = new Date().toISOString();
+    const stateIds = DEFAULT_TEAM_STATES.map(() => randomUUID());
+    const transactions: TransactionData[] = [
+      {
+        id: randomUUID(),
+        kind: "create",
+        modelName: "Team",
+        modelId: teamId,
+        payload: {
+          id: teamId,
+          key,
+          name,
+          icon: DEFAULT_TEAM_ICON,
+          color: DEFAULT_TEAM_COLOR,
+          sortOrder,
+          cyclesEnabled: false,
+          triageEnabled: false,
+          issueCounter: 1,
+          memberIds: [actor.id],
+          ...(args.description?.trim() ? { description: args.description.trim() } : {}),
+        },
+        batchIndex: 0,
+        createdAt: now,
+        status: "executing",
+      },
+      ...DEFAULT_TEAM_STATES.map((seed, index): TransactionData => ({
+        id: randomUUID(),
+        kind: "create",
+        modelName: "WorkflowState",
+        modelId: stateIds[index]!,
+        payload: {
+          id: stateIds[index]!,
+          teamId,
+          name: seed.name,
+          color: seed.color,
+          category: seed.category,
+          position: seed.position,
+        },
+        batchIndex: index + 1,
+        createdAt: now,
+        status: "executing",
+      })),
+    ];
+    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions);
+    if (!result.ok) {
+      const [reason] = Object.values(result.rejected ?? {});
+      throw new ToolError(reason ?? "Could not create the team");
+    }
+    return `Created team "${name}" (${key}) with ${DEFAULT_TEAM_STATES.length} workflow states. Team id: ${teamId}`;
   },
 });
 
@@ -648,6 +733,7 @@ const createProjectTool = defineTool({
 /** The catalogue, in the order `tools/list` reports it. */
 export const TOOLS: readonly ToolDefinition[] = [
   listTeamsTool,
+  createTeamTool,
   listProjectsTool,
   listIssuesTool,
   getIssueTool,

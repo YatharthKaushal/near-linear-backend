@@ -1,7 +1,7 @@
 import type { z } from "zod";
 
 /**
- * Minimal zod-shape -> JSON Schema converter, scoped to exactly the constructs the 9 MCP tool
+ * Minimal zod-shape -> JSON Schema converter, scoped to exactly the constructs the MCP tool
  * input shapes use (string/number/enum/array/union/optional) — not a general-purpose library.
  * Avoids a new dependency (`zod-to-json-schema`) and avoids hand-duplicating every schema a
  * second time as a literal object, which would drift from the zod shape actually validated at

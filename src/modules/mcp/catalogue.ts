@@ -1,5 +1,5 @@
 /**
- * Ported verbatim from frontend/src/lib/mcp/catalogue.ts — tool names/titles/descriptions as data,
+ * Based on frontend/src/lib/mcp/catalogue.ts — tool names/titles/descriptions as data,
  * read by both the JSON-RPC transport (`tools/list`) and (per the reference) a settings page. This
  * backend has no such settings page yet, but keeping the catalogue as its own data module (rather
  * than inlining title/description into each tool definition) matches the reference's own reasoning
@@ -25,6 +25,13 @@ export const TOOL_DOCS: readonly ToolDoc[] = [
     description:
       "List every team in the workspace with its key, issue count and workflow states. Start here when you do not know which team to file against.",
     writes: false,
+  },
+  {
+    name: "create_team",
+    title: "Create a team",
+    description:
+      "Create a team with six default workflow states so issues can be filed immediately. The key is 2–5 letters/numbers starting with a letter; omit it to derive one from the name. Requires team management permission.",
+    writes: true,
   },
   {
     name: "list_projects",
