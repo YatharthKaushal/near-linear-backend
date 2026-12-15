@@ -26,6 +26,7 @@ const VALID_KINDS: TransactionKind[] = ["create", "update", "delete", "archive",
 export async function applyTransactionBatch(
   actor: ActorContext,
   transactions: TransactionData[],
+  options: { stopOnFailure?: boolean } = {},
 ): Promise<MutationResponse> {
   const effectiveAttributes = await getEffectiveAttributes(actor.userId, actor.workspaceId);
   const ordered = [...transactions].sort((a, b) => a.batchIndex - b.batchIndex);
@@ -43,6 +44,7 @@ export async function applyTransactionBatch(
       lastSyncId = outcome.value;
     } else {
       rejected[tx.id] = outcome.message;
+      if (options.stopOnFailure) break;
     }
   }
 

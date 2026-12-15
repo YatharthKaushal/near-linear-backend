@@ -8,8 +8,6 @@
  * adaptation layer for a dependency whose transport abstraction doesn't fit this framework anyway.
  */
 
-import type { Request } from "express";
-import { env } from "../../config/env";
 
 export interface JsonRpcErrorBody {
   jsonrpc: "2.0";
@@ -81,30 +79,4 @@ export function invalidRequestReason(message: unknown): string | null {
 /** A JSON-RPC notification carries no `id` at all — distinct from `id: null`, and gets no response. */
 export function isNotification(message: Record<string, unknown>): boolean {
   return !("id" in message);
-}
-
-/** Constant-time-ish comparison for the shared secret (equal-length XOR accumulation). */
-function tokenMatches(presented: string, expected: string): boolean {
-  if (presented.length !== expected.length) return false;
-  let diff = 0;
-  for (let i = 0; i < presented.length; i += 1) {
-    diff |= presented.charCodeAt(i) ^ expected.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
-/**
- * `Authorization: Bearer <MCP_TOKEN>` when `MCP_TOKEN` is set; open otherwise. Task 4: no
- * dev/production branch here at all — `ALLOW_SYNC_MOCK` is a frontend-mock concept and this is a
- * real backend route; the only gate that matters is whether an operator has set `MCP_TOKEN`.
- */
-export function unauthorized(req: Request): JsonRpcErrorBody | null {
-  const expected = env.MCP_TOKEN;
-  if (expected === undefined || expected === "") return null;
-
-  const header = req.get("authorization") ?? "";
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-  if (match !== null && tokenMatches(match[1]!.trim(), expected)) return null;
-
-  return jsonRpcError(null, -32001, "Unauthorized: send Authorization: Bearer <MCP_TOKEN>");
 }

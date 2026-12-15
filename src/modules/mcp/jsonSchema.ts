@@ -7,12 +7,13 @@ import type { z } from "zod";
  * second time as a literal object, which would drift from the zod shape actually validated at
  * runtime. Used for `tools/list`'s `inputSchema` field (frontend/BACKEND_API.md §11.2/§11.5).
  */
-export function zodShapeToJsonSchema(shape: Record<string, z.ZodTypeAny>): {
+export function zodShapeToJsonSchema(shape: Record<string, z.ZodTypeAny>, workspace = false): {
   type: "object";
   properties: Record<string, unknown>;
   required: string[];
 } {
   const properties: Record<string, unknown> = {};
+  if (workspace) properties.workspace = { type: "string", description: "Workspace slug or ID from list_workspaces. Defaults to the workspace at connection time." };
   const required: string[] = [];
   for (const [key, field] of Object.entries(shape)) {
     const { schema, isOptional } = convert(field);

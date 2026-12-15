@@ -52,6 +52,7 @@ import {
 } from "./resolvers";
 
 export interface ToolContext {
+  actor?: { id: string; displayName: string };
   workspaceId: string;
 }
 
@@ -184,7 +185,7 @@ const createTeamTool = defineTool({
       throw new ToolError(`A team named "${name}" already exists. Use list_teams instead.`);
     }
 
-    const actor = await resolveActor(ctx.workspaceId);
+    const actor = ctx.actor ?? await resolveActor(ctx.workspaceId);
     const sortOrder = existing.reduce((max, team) => Math.max(max, team.sortOrder), -1) + 1;
     const teamId = randomUUID();
     const now = new Date().toISOString();
@@ -230,7 +231,7 @@ const createTeamTool = defineTool({
         status: "executing",
       })),
     ];
-    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions);
+    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not create the team");
@@ -415,7 +416,7 @@ const createIssueTool = defineTool({
   },
   async run(args, ctx) {
     const team = await resolveTeam(ctx.workspaceId, args.team);
-    const actor = await resolveActor(ctx.workspaceId);
+    const actor = ctx.actor ?? await resolveActor(ctx.workspaceId);
     const state =
       args.state !== undefined
         ? await resolveState(ctx.workspaceId, team.id, args.state)
@@ -470,7 +471,7 @@ const createIssueTool = defineTool({
       },
     ];
 
-    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions);
+    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not create the issue");
@@ -506,7 +507,7 @@ const updateIssueTool = defineTool({
     const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
     if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
 
-    const actor = await resolveActor(ctx.workspaceId);
+    const actor = ctx.actor ?? await resolveActor(ctx.workspaceId);
     const changes: Record<string, unknown> = {};
     const notes: string[] = [];
 
@@ -583,7 +584,7 @@ const updateIssueTool = defineTool({
         status: "executing",
       },
     ];
-    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions);
+    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not update the issue");
@@ -598,16 +599,14 @@ const addCommentTool = defineTool({
   inputSchema: {
     identifier: z.string().min(1).describe('Issue identifier, e.g. "TRENDZO-37"'),
     body: z.string().min(1).describe("Comment text (markdown)"),
-    author: z.string().min(1).optional().describe("Member to attribute the comment to (default: the MCP actor)"),
+    author: z.string().min(1).optional().describe("Legacy shared connector only. Omit for personal connections."),
   },
   async run(args, ctx) {
     const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
     if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
 
-    // `author` picks WHICH member's identity submits the batch — Comment.identityFields forces
-    // `authorId` to that same actor, so this is the one faithful way to honor an author override
-    // against a real auth model (the reference has none: any name can be typed as an author there).
-    const author = args.author !== undefined ? await resolveUser(ctx.workspaceId, args.author) : await resolveActor(ctx.workspaceId);
+    if (ctx.actor && args.author !== undefined) throw new ToolError("Omit author. Comments use your PMS account.");
+    const author = ctx.actor ?? (args.author !== undefined ? await resolveUser(ctx.workspaceId, args.author) : await resolveActor(ctx.workspaceId));
     const now = new Date().toISOString();
     const commentId = randomUUID();
 
@@ -633,8 +632,10 @@ const addCommentTool = defineTool({
         status: "executing",
       },
     ];
+    // A guest may comment without permission to edit the parent issue.
+    if (ctx.actor) transactions.splice(1);
     // Phase 10's commentAfterApply hook generates the "commented" Activity itself.
-    const result = await applyTransactionBatch({ userId: author.id, workspaceId: ctx.workspaceId }, transactions);
+    const result = await applyTransactionBatch({ userId: author.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not add the comment");
@@ -663,7 +664,7 @@ const createProjectTool = defineTool({
   async run(args, ctx) {
     const teams = await Promise.all((args.teams ?? []).map((hint) => resolveTeam(ctx.workspaceId, hint)));
     const lead = args.lead !== undefined ? await resolveUser(ctx.workspaceId, args.lead) : undefined;
-    const actor = await resolveActor(ctx.workspaceId);
+    const actor = ctx.actor ?? await resolveActor(ctx.workspaceId);
 
     const projectId = randomUUID();
     const activityId = randomUUID();
@@ -715,7 +716,7 @@ const createProjectTool = defineTool({
       },
     ];
 
-    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions);
+    const result = await applyTransactionBatch({ userId: actor.id, workspaceId: ctx.workspaceId }, transactions, { stopOnFailure: true });
     if (!result.ok) {
       const [reason] = Object.values(result.rejected ?? {});
       throw new ToolError(reason ?? "Could not create the project");
@@ -760,7 +761,6 @@ export async function runTool(
     return { text: await tool.run(args, ctx), isError: false };
   } catch (error) {
     if (error instanceof ToolError) return { text: error.message, isError: true };
-    const message = error instanceof Error ? error.message : String(error);
-    return { text: `Tool "${name}" failed: ${message}`, isError: true };
+    return { text: "Internal error running MCP tool", isError: true };
   }
 }

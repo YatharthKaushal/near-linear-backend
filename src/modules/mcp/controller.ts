@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
-import { getSoleWorkspaceOrThrow } from "../auth/emailPasswordAuth";
+import { authenticate, issuer, metadata, toolContext, availableWorkspaces, type Principal } from "./access";
+import { ToolError } from "./resolvers";
 import { MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION } from "./catalogue";
 import { zodShapeToJsonSchema } from "./jsonSchema";
 import {
@@ -8,7 +9,6 @@ import {
   jsonRpcError,
   jsonRpcResult,
   messageId,
-  unauthorized,
   type JsonRpcMessage,
 } from "./jsonrpc";
 import { runTool, TOOLS } from "./tools";
@@ -19,7 +19,7 @@ const INSTRUCTIONS =
   "a state by name or category, a member by name or email. Call list_teams first if you are unsure where work belongs.";
 
 /** One JSON-RPC request/notification object -> a response object, or `undefined` for a notification. */
-async function handleOne(bag: Record<string, unknown>): Promise<JsonRpcMessage | undefined> {
+async function handleOne(bag: Record<string, unknown>, principal: Principal): Promise<JsonRpcMessage | undefined> {
   const id = messageId(bag);
   const method = bag.method as string;
 
@@ -40,12 +40,19 @@ async function handleOne(bag: Record<string, unknown>): Promise<JsonRpcMessage |
 
   if (method === "tools/list") {
     return jsonRpcResult(id, {
-      tools: TOOLS.map((tool) => ({
-        name: tool.name,
-        title: tool.title,
-        description: tool.description,
-        inputSchema: zodShapeToJsonSchema(tool.inputSchema),
-      })),
+      tools: [
+        {
+          name: "list_workspaces", title: "List workspaces",
+          description: "List accessible workspace slugs and IDs for the workspace argument.",
+          inputSchema: { type: "object", properties: {} },
+        },
+        ...TOOLS.map(tool => ({
+          name: tool.name,
+          title: tool.title,
+          description: tool.description,
+          inputSchema: zodShapeToJsonSchema(tool.inputSchema, true),
+        })),
+      ],
     });
   }
 
@@ -59,16 +66,20 @@ async function handleOne(bag: Record<string, unknown>): Promise<JsonRpcMessage |
       });
     }
 
-    let workspaceId: string;
     try {
-      workspaceId = (await getSoleWorkspaceOrThrow()).id;
+      if (name === "list_workspaces") {
+        const rows = await availableWorkspaces(principal);
+        const text = rows.map(w => w.name + " (" + w.slug + ") " + w.id).join("\n") || "No active workspaces.";
+        return jsonRpcResult(id, { content: [{ type: "text", text }], isError: false });
+      }
+      const args = params.arguments as Record<string, unknown> | undefined;
+      const ctx = await toolContext(principal, args?.workspace);
+      const { text, isError } = await runTool(name, args, ctx);
+      return jsonRpcResult(id, { content: [{ type: "text", text }], isError });
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return jsonRpcError(id, -32603, `Internal error: ${detail}`);
+      if (!(error instanceof ToolError)) throw error;
+      return jsonRpcResult(id, { content: [{ type: "text", text: error.message }], isError: true });
     }
-
-    const { text, isError } = await runTool(name, params.arguments, { workspaceId });
-    return jsonRpcResult(id, { content: [{ type: "text", text }], isError });
   }
 
   return jsonRpcError(id, -32601, "Method not found");
@@ -76,15 +87,15 @@ async function handleOne(bag: Record<string, unknown>): Promise<JsonRpcMessage |
 
 /**
  * `POST /api/mcp` (docs/IMPLEMENTATION_PLAN.md Phase 13, task 1; frontend/BACKEND_API.md §11).
- * Stateless: no session ids, every request independently resolved to the sole demo workspace (see
- * resolvers.ts's doc comment).
+ * Each request authenticates once, each tool call selects its own workspace.
  */
 export async function postMcp(req: Request, res: Response): Promise<void> {
   res.set("Cache-Control", "no-store");
 
-  const denied = unauthorized(req);
-  if (denied !== null) {
-    res.set("WWW-Authenticate", 'Bearer realm="mcp"').status(401).json(denied);
+  const principal = await authenticate(req.get("authorization"));
+  if (!principal) {
+    res.set("WWW-Authenticate", `Bearer resource_metadata="${new URL(metadata, issuer)}"`)
+      .status(401).json(jsonRpcError(null, -32001, "A valid MCP bearer credential is required"));
     return;
   }
 
@@ -105,7 +116,7 @@ export async function postMcp(req: Request, res: Response): Promise<void> {
 
   try {
     if (Array.isArray(parsed)) {
-      const results = (await Promise.all(parsed.map((entry) => handleOne(entry as Record<string, unknown>)))).filter(
+      const results = (await Promise.all(parsed.map((entry) => handleOne(entry as Record<string, unknown>, principal)))).filter(
         (entry): entry is JsonRpcMessage => entry !== undefined,
       );
       if (results.length === 0) {
@@ -116,15 +127,14 @@ export async function postMcp(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    const result = await handleOne(parsed as Record<string, unknown>);
+    const result = await handleOne(parsed as Record<string, unknown>, principal);
     if (result === undefined) {
       res.status(202).end(); // a bare notification gets no response body
       return;
     }
     res.status(200).json(result);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    res.status(500).json(jsonRpcError(messageId(parsed), -32603, `Internal error: ${detail}`));
+    res.status(500).json(jsonRpcError(messageId(parsed), -32603, "Internal error processing MCP request"));
   }
 }
 

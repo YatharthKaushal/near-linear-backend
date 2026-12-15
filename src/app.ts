@@ -1,3 +1,4 @@
+import { discovery, mcpAuth } from "./modules/mcp/oauth";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type Express } from "express";
@@ -64,7 +65,9 @@ export function createApp(): Express {
     ok(res, { status: "ok", uptimeSeconds: Math.round(process.uptime()) });
   });
 
+  app.use(discovery);
   app.use("/auth", authRouter);
+  app.use("/auth/mcp", mcpAuth);
   app.use("/api/sync", syncRouter);
   app.use("/workspaces", workspacesRouter);
   app.use("/invites", invitesRouter);

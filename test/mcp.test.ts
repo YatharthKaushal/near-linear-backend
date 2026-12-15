@@ -77,6 +77,7 @@ describe("MCP server (Phase 13)", () => {
     const projectManage = await AttributeModel.findOne({ key: "project:manage" }).lean<{ _id: unknown }>();
     await AttributeAssignmentModel.create({ userId: botUserId, attributeId: projectManage._id, workspaceId: WORKSPACE_ID });
     env.MCP_ACTOR = botUserId;
+    env.MCP_TOKEN = "test-mcp-token";
   });
 
   afterAll(async () => {
@@ -103,13 +104,14 @@ describe("MCP server (Phase 13)", () => {
   });
 
   afterEach(() => {
-    env.MCP_TOKEN = undefined;
+    env.MCP_TOKEN = "test-mcp-token";
   });
 
-  function rpc(body: unknown) {
+  function rpc(body: unknown, token = "test-mcp-token") {
     return request(app)
       .post("/api/mcp")
       .set("Content-Type", "application/json")
+      .set("Authorization", token ? "Bearer " + token : "")
       .send(typeof body === "string" ? body : JSON.stringify(body));
   }
 
@@ -150,14 +152,15 @@ describe("MCP server (Phase 13)", () => {
   });
 
   describe("bearer token gate (§11.3)", () => {
-    it("is open when MCP_TOKEN is unset", async () => {
+    it("requires personal credentials when MCP_TOKEN is unset", async () => {
+      env.MCP_TOKEN = undefined;
       const res = await rpc({ jsonrpc: "2.0", id: 1, method: "ping" });
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(401);
     });
 
     it("rejects a missing/wrong token once MCP_TOKEN is set", async () => {
       env.MCP_TOKEN = "test-mcp-token";
-      const missing = await rpc({ jsonrpc: "2.0", id: 1, method: "ping" });
+      const missing = await rpc({ jsonrpc: "2.0", id: 1, method: "ping" }, "");
       expect(missing.status).toBe(401);
       expect(missing.body.error.code).toBe(-32001);
       expect(missing.headers["www-authenticate"]).toContain("Bearer");
@@ -208,6 +211,7 @@ describe("MCP server (Phase 13)", () => {
       expect(res.status).toBe(200);
       const names = res.body.result.tools.map((t: { name: string }) => t.name);
       expect(names).toEqual([
+        "list_workspaces",
         "list_teams",
         "create_team",
         "list_projects",
