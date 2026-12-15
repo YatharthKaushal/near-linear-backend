@@ -35,10 +35,11 @@ export type Principal = { userId: string; workspaceId: string } | "service";
 export async function authenticate(header = ""): Promise<Principal | null> {
   const token = /^Bearer\s+(\S+)$/i.exec(header.trim())?.[1];
   if (!token) return null;
-  if (env.MCP_SERVICE_SHA256 && /^pms_service_[a-f0-9]{64}$/.test(token) &&
-      timingSafeEqual(Buffer.from(digest(token)), Buffer.from(env.MCP_SERVICE_SHA256))) {
-    return "service";
-  }
+  // Only the dedicated service formats can match a global verifier.
+  // Personal keys and OAuth access tokens always follow the grant path.
+  const verifier = /^pms_service_[a-f0-9]{64}$/.test(token) ? env.MCP_SERVICE_SHA256
+    : /^[A-Za-z0-9]{48}$/.test(token) ? env.MCP_LEGACY_SERVICE_SHA256 : undefined;
+  if (verifier && timingSafeEqual(Buffer.from(digest(token)), Buffer.from(verifier))) return "service";
   if (!/^pms_(key|access)_[a-f0-9]{64}$/.test(token)) return null;
   const now = new Date();
   const grant = await Grant.findOneAndUpdate({

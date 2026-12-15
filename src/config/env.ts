@@ -39,6 +39,7 @@ const envSchema = z.object({
 
   // MCP server (Phase 13)
   MCP_SERVICE_SHA256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  MCP_LEGACY_SERVICE_SHA256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 
   // Integrations webhook (Phase 12). Routing rules/connections live in Mongo now (task 3),
   // not an env var — INTEGRATIONS_RULES from earlier phases' planning is retired.

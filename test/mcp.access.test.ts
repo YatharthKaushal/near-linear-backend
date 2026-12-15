@@ -75,12 +75,33 @@ describe("MCP personal authentication", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); env.MCP_SERVICE_SHA256 = saved; });
 
-  it("discovers PMS, retires shared access and rejects unknown credentials", async () => {
+  it("discovers PMS and rejects unknown credentials", async () => {
     const denied = await rpc("invalid").expect(401);
     expect(denied.headers["www-authenticate"]).toContain(metadata);
     expect((await request(app).get(metadata)).body.resource).toBe(resource);
     await rpc("shared-test").expect(401);
     await request(app).post("/auth/mcp/register").send({ redirect_uris: [callback + ".evil"] }).expect(400);
+  });
+
+  it("accepts only the configured legacy key, alongside the newer service key", async () => {
+    const legacy = "Aa09".repeat(12);
+    const original = env.MCP_LEGACY_SERVICE_SHA256;
+    try {
+      env.MCP_LEGACY_SERVICE_SHA256 = undefined;
+      await rpc(legacy).expect(401);
+      env.MCP_LEGACY_SERVICE_SHA256 = createHash("sha256").update(legacy).digest("hex");
+      await rpc(legacy.slice(0, -1) + "8").expect(401);
+      await rpc(service).expect(200);
+      const tools = await rpc(legacy).expect(200);
+      expect(tools.body.result.tools.map((t: any) => t.name)).toContain("create_team");
+      const list = await rpc(legacy, "tools/call", { name: "list_workspaces" }).expect(200);
+      expect(list.body.result.content[0].text).toContain("removed");
+      env.MCP_LEGACY_SERVICE_SHA256 = undefined;
+      await rpc(legacy).expect(401);
+      await rpc(service).expect(200);
+    } finally {
+      env.MCP_LEGACY_SERVICE_SHA256 = original;
+    }
   });
 
   it("requires explicit service workspace, attributes writes and includes non-member workspaces", async () => {

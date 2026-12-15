@@ -14,7 +14,9 @@ import secrets
 import tempfile
 
 
-def install(env_path: Path, vault: Path):
+def install(env_path: Path, vault: Path, legacy_verifier=""):
+    if legacy_verifier and not re.fullmatch(r"[a-f0-9]{64}", legacy_verifier):
+        raise ValueError("Invalid legacy verifier")
     text = env_path.read_text()
     stat = env_path.stat()
     vault.mkdir(mode=0o700, exist_ok=True)
@@ -33,8 +35,10 @@ def install(env_path: Path, vault: Path):
     if not re.fullmatch(r"pms_service_[0-9a-f]{64}", token):
         raise ValueError("Invalid service key")
     digest = hashlib.sha256(token.encode()).hexdigest()
-    cleaned = re.sub(r"(?m)^[ \t]*(?:export[ \t]+)?MCP_(?:TOKEN|ACTOR|SERVICE_SHA256)[ \t]*=.*(?:\n|$)", "", text)
+    cleaned = re.sub(r"(?m)^[ \t]*(?:export[ \t]+)?MCP_(?:TOKEN|ACTOR|SERVICE_SHA256|LEGACY_SERVICE_SHA256)[ \t]*=.*(?:\n|$)", "", text)
     updated = cleaned.rstrip("\n") + "\nMCP_SERVICE_SHA256=" + digest + "\n"
+    if legacy_verifier:
+        updated += "MCP_LEGACY_SERVICE_SHA256=" + legacy_verifier + "\n"
     if text == updated:
         return
     with tempfile.NamedTemporaryFile(mode="w", dir=env_path.parent, delete=False) as tmp:
@@ -67,4 +71,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["verify"]:
         verify(directory / "mcp-service")
     else:
-        install(Path("/opt/near-linear/backend/shared/.env"), directory)
+        install(Path("/opt/near-linear/backend/shared/.env"), directory, sys.argv[1] if len(sys.argv) > 1 else "")

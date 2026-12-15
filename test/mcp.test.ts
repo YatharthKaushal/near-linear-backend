@@ -164,7 +164,7 @@ describe("MCP server (Phase 13)", () => {
   });
 
   describe("bearer token gate (§11.3)", () => {
-    it("rejects the retired shared credential", async () => {
+    it("rejects an unconfigured shared credential", async () => {
       const res = await rpc({ jsonrpc: "2.0", id: 1, method: "ping" }, "test-mcp-token");
       expect(res.status).toBe(401);
     });
