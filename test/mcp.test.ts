@@ -231,6 +231,13 @@ describe("MCP server (Phase 13)", () => {
         "update_issue",
         "add_comment",
         "create_project",
+        "update_project",
+        "update_team",
+        "list_members",
+        "create_invite",
+        "list_labels",
+        "create_label",
+        "list_comments",
       ]);
       for (const tool of res.body.result.tools) {
         expect(tool.inputSchema.type).toBe("object");

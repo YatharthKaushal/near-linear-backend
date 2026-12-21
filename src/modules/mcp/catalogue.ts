@@ -34,10 +34,49 @@ export const TOOL_DOCS: readonly ToolDoc[] = [
     writes: true,
   },
   {
+    name: "update_team",
+    title: "Update a team",
+    description: "Rename a team or change its description. The team key never changes. Requires team management permission.",
+    writes: true,
+  },
+  {
+    name: "list_members",
+    title: "List members",
+    description:
+      "List workspace members with email and role (optionally filtered by a name/email fragment). Use it to find who can be an assignee or project lead.",
+    writes: false,
+  },
+  {
+    name: "create_invite",
+    title: "Invite a member",
+    description:
+      "Invite an email address to the workspace with a role (admin, member or guest). No email is sent: the result contains a shareable accept link, and the person can also simply sign up with that address. Requires invite management permission.",
+    writes: true,
+  },
+  {
+    name: "list_labels",
+    title: "List labels",
+    description: "List issue labels: workspace-wide ones plus those scoped to a team.",
+    writes: false,
+  },
+  {
+    name: "create_label",
+    title: "Create a label",
+    description: "Create an issue label, workspace-wide or scoped to one team. Requires team management permission.",
+    writes: true,
+  },
+  {
     name: "list_projects",
     title: "List projects",
     description: "List projects, optionally only those a given team works on.",
     writes: false,
+  },
+  {
+    name: "update_project",
+    title: "Update a project",
+    description:
+      "Change a project's name, summary, description, status, health, priority, lead or dates. Only the fields you pass are touched.",
+    writes: true,
   },
   {
     name: "list_issues",
@@ -50,6 +89,12 @@ export const TOOL_DOCS: readonly ToolDoc[] = [
     name: "get_issue",
     title: "Get an issue",
     description: "Fetch one issue by its identifier, with description, labels, project and comment count.",
+    writes: false,
+  },
+  {
+    name: "list_comments",
+    title: "List comments on an issue",
+    description: "Read the comments on an issue, oldest first, with author and timestamp.",
     writes: false,
   },
   {
@@ -68,7 +113,8 @@ export const TOOL_DOCS: readonly ToolDoc[] = [
   {
     name: "update_issue",
     title: "Update an issue",
-    description: "Change an existing issue's state, priority, assignee, title, description or project. Only the fields you pass are touched.",
+    description:
+      "Change an existing issue's state, priority, assignee, title, description, project, labels, due date or estimate. Only the fields you pass are touched.",
     writes: true,
   },
   {

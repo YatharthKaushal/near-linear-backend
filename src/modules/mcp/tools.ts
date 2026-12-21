@@ -20,6 +20,10 @@ import { z } from "zod";
 import { applyTransactionBatch } from "../../core/sync-engine/applyTransactionBatch";
 import type { TransactionData } from "../../core/sync-engine/wireTypes";
 import { CommentModel } from "../comments";
+import { InviteModel } from "../invites/model";
+import { mintInviteLink } from "../invites/link";
+import { UserModel } from "../users";
+import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
 import { IssueModel } from "../issues";
 import { LabelModel } from "../labels";
 import { ProjectModel } from "../projects";
@@ -116,6 +120,8 @@ interface IssueDoc {
   teamId: string;
   projectId?: string;
   labelIds: string[];
+  dueDate?: string;
+  estimate?: number;
   description?: string;
   createdAt: string;
   updatedAt: string;
@@ -506,6 +512,12 @@ const updateIssueTool = defineTool({
     title: z.string().min(1).max(400).optional(),
     description: z.string().optional(),
     project: z.string().min(1).optional().describe('Project name/slug/id, or "none" to detach'),
+    labels: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("Replace the issue's labels with exactly these (names or ids). Pass [] to clear. See list_labels."),
+    dueDate: z.string().optional().describe('ISO date like 2026-09-30, or "none" to clear'),
+    estimate: z.union([z.number().int().min(0), z.string()]).optional().describe('Estimate points, or "none" to clear'),
   },
   async run(args, ctx) {
     const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
@@ -564,6 +576,49 @@ const updateIssueTool = defineTool({
           changes.projectId = project.id;
           notes.push(`project → ${project.name}`);
         }
+      }
+    }
+
+    if (args.labels !== undefined) {
+      const resolved = await resolveLabels(ctx.workspaceId, issue.teamId, args.labels);
+      if (resolved.missing.length > 0) {
+        throw new ToolError(
+          `Unknown label(s): ${resolved.missing.join(", ")}. Use list_labels, or create_label first.`,
+        );
+      }
+      const same =
+        resolved.ids.length === issue.labelIds.length && resolved.ids.every((id) => issue.labelIds.includes(id));
+      if (!same) {
+        changes.labelIds = resolved.ids;
+        notes.push(resolved.ids.length === 0 ? "labels cleared" : `labels → ${args.labels.join(", ")}`);
+      }
+    }
+    if (args.dueDate !== undefined) {
+      if (norm(args.dueDate) === "none") {
+        if (issue.dueDate !== undefined) {
+          changes.dueDate = null;
+          notes.push("due date cleared");
+        }
+      } else {
+        if (!/^\d{4}-\d{2}-\d{2}(T[\d:.]+Z?)?$/.test(args.dueDate)) {
+          throw new ToolError('dueDate must be an ISO date like 2026-09-30, or "none"');
+        }
+        if (args.dueDate !== issue.dueDate) {
+          changes.dueDate = args.dueDate;
+          notes.push(`due date → ${args.dueDate}`);
+        }
+      }
+    }
+    if (args.estimate !== undefined) {
+      if (typeof args.estimate === "string") {
+        if (norm(args.estimate) !== "none") throw new ToolError('estimate must be a whole number, or "none"');
+        if (issue.estimate !== undefined) {
+          changes.estimate = null;
+          notes.push("estimate cleared");
+        }
+      } else if (args.estimate !== issue.estimate) {
+        changes.estimate = args.estimate;
+        notes.push(`estimate → ${args.estimate}`);
       }
     }
 
@@ -723,6 +778,317 @@ const createProjectTool = defineTool({
   },
 });
 
+/* ---------- members, invites, labels, comments, project/team edits ---------- */
+
+async function applyOrThrow(ctx: ToolContext, transactions: TransactionData[], failure: string): Promise<void> {
+  const result = await applyTransactionBatch(mutationActor(ctx), transactions, { stopOnFailure: true });
+  if (!result.ok) {
+    const [reason] = Object.values(result.rejected ?? {});
+    throw new ToolError(reason ?? failure);
+  }
+}
+
+function singleTransaction(
+  kind: "create" | "update",
+  modelName: TransactionData["modelName"],
+  modelId: string,
+  payload: Record<string, unknown>,
+): TransactionData {
+  return {
+    id: randomUUID(),
+    kind,
+    modelName,
+    modelId,
+    payload,
+    batchIndex: 0,
+    createdAt: new Date().toISOString(),
+    status: "executing",
+  };
+}
+
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const listMembersTool = defineTool({
+  name: "list_members",
+  inputSchema: {
+    query: z.string().min(1).optional().describe("Only members whose name or email contains this text"),
+    limit: limitField,
+  },
+  async run(args, ctx) {
+    const [users, memberships, pendingInvites] = await Promise.all([
+      UserModel.find({ workspaceId: ctx.workspaceId }).sort({ displayName: 1 }).lean<
+        { id: string; email: string; displayName: string; role?: string }[]
+      >(),
+      WorkspaceMembershipModel.find({ workspaceId: ctx.workspaceId }).lean<{ userId: string; status: string }[]>(),
+      InviteModel.find({ workspaceId: ctx.workspaceId, status: "pending" }).lean<{ email: string; role: string }[]>(),
+    ]);
+    const status = new Map(memberships.map((m) => [m.userId, m.status]));
+    const needle = args.query !== undefined ? norm(args.query) : undefined;
+    const rows = users
+      .filter((u) => needle === undefined || norm(u.displayName).includes(needle) || norm(u.email).includes(needle))
+      .slice(0, args.limit ?? DEFAULT_LIMIT)
+      .map((u) => {
+        const st = status.get(u.id);
+        return `${u.displayName} · ${u.email} · ${u.role ?? "member"}${st !== undefined && st !== "active" ? ` · ${st}` : ""}`;
+      });
+    const invited = pendingInvites
+      .filter((i) => needle === undefined || norm(i.email).includes(needle))
+      .map((i) => `(invited) ${i.email} · ${i.role}`);
+    return bullets([...rows, ...invited], "No members match.");
+  },
+});
+
+const createInviteTool = defineTool({
+  name: "create_invite",
+  inputSchema: {
+    email: z.string().min(3).describe("Email address to invite"),
+    role: z.enum(["admin", "member", "guest"]).optional().describe("Role to grant (default: member)"),
+  },
+  async run(args, ctx) {
+    const email = args.email.trim().toLowerCase();
+    if (!EMAIL_SHAPE.test(email)) throw new ToolError(`"${args.email}" is not a valid email address`);
+    if (await UserModel.exists({ workspaceId: ctx.workspaceId, email })) {
+      throw new ToolError(`${email} is already a member of this workspace`);
+    }
+    if (await InviteModel.exists({ workspaceId: ctx.workspaceId, status: "pending", email })) {
+      throw new ToolError(`An invite is already pending for ${email}. Revoke it in Members to issue a new one.`);
+    }
+
+    const role = args.role ?? "member";
+    const inviteId = randomUUID();
+    await applyOrThrow(
+      ctx,
+      [
+        singleTransaction("create", "Invite", inviteId, {
+          id: inviteId,
+          email,
+          role,
+          invitedById: ctx.actor.id, // overwritten server-side by the model's identity field
+          status: "pending",
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      "Could not create the invite",
+    );
+    const url = await mintInviteLink(ctx.workspaceId, inviteId);
+    return [
+      `Invited ${email} as ${role}.`,
+      "No email is sent. Share this link (valid 7 days, one use), or ask them to sign up with that address:",
+      url,
+    ].join("\n");
+  },
+});
+
+const listLabelsTool = defineTool({
+  name: "list_labels",
+  inputSchema: {
+    team: teamField.optional().describe("Only labels usable on this team (workspace-wide + that team's)"),
+  },
+  async run(args, ctx) {
+    const team = args.team !== undefined ? await resolveTeam(ctx.workspaceId, args.team) : undefined;
+    const [labels, teams] = await Promise.all([
+      LabelModel.find({ workspaceId: ctx.workspaceId, isGroup: { $ne: true } }).sort({ name: 1 }).lean<
+        { name: string; color: string; teamId?: string }[]
+      >(),
+      TeamModel.find({ workspaceId: ctx.workspaceId }).lean<{ id: string; key: string }[]>(),
+    ]);
+    const keyOf = new Map(teams.map((t) => [t.id, t.key]));
+    const rows = labels
+      .filter((l) => team === undefined || l.teamId === undefined || l.teamId === team.id)
+      .map((l) => `${l.name} · ${l.color} · ${l.teamId === undefined ? "workspace" : (keyOf.get(l.teamId) ?? "team")}`);
+    return bullets(rows, "No labels yet. Use create_label.");
+  },
+});
+
+const createLabelTool = defineTool({
+  name: "create_label",
+  inputSchema: {
+    name: z.string().min(1).max(80).describe("Label name"),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "color must look like #6e79d6").optional().describe("Hex color (default #6e79d6)"),
+    team: teamField.optional().describe("Scope the label to this team. Omit for a workspace-wide label."),
+  },
+  async run(args, ctx) {
+    const name = args.name.trim();
+    if (!name) throw new ToolError("Label name cannot be blank");
+    const team = args.team !== undefined ? await resolveTeam(ctx.workspaceId, args.team) : undefined;
+    const clash = await LabelModel.find({ workspaceId: ctx.workspaceId, isGroup: { $ne: true } }).lean<
+      { name: string; teamId?: string }[]
+    >();
+    if (clash.some((l) => norm(l.name) === norm(name) && (l.teamId === undefined || l.teamId === team?.id))) {
+      throw new ToolError(`A label named "${name}" already exists for that scope. Use list_labels.`);
+    }
+    const labelId = randomUUID();
+    await applyOrThrow(
+      ctx,
+      [
+        singleTransaction("create", "Label", labelId, {
+          id: labelId,
+          name,
+          color: args.color ?? "#6e79d6",
+          isGroup: false,
+          ...(team !== undefined ? { teamId: team.id } : {}),
+        }),
+      ],
+      "Could not create the label",
+    );
+    return `Created label "${name}" (${team !== undefined ? team.key : "workspace-wide"}).`;
+  },
+});
+
+const listCommentsTool = defineTool({
+  name: "list_comments",
+  inputSchema: {
+    identifier: z.string().min(1).describe('Issue identifier, e.g. "TRENDZO-37"'),
+    limit: limitField,
+  },
+  async run(args, ctx) {
+    const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
+    if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
+    const comments = await CommentModel.find({ workspaceId: ctx.workspaceId, issueId: issue.id })
+      .sort({ createdAt: 1 })
+      .limit(args.limit ?? DEFAULT_LIMIT)
+      .lean<{ authorId: string; body: string; createdAt: string }[]>();
+    const lines = await Promise.all(
+      comments.map(async (c) => `${await userName(ctx.workspaceId, c.authorId)} · ${c.createdAt}\n  ${c.body.replace(/\n/g, "\n  ")}`),
+    );
+    return bullets(lines, `${issue.identifier} has no comments.`);
+  },
+});
+
+const updateProjectTool = defineTool({
+  name: "update_project",
+  inputSchema: {
+    project: z.string().min(1).describe("Project name, slug or id"),
+    name: z.string().min(1).max(200).optional(),
+    summary: z.string().optional().describe("One-line summary shown in tables"),
+    description: z.string().optional().describe("Markdown overview"),
+    status: z.enum(["backlog", "planned", "started", "completed", "canceled"]).optional().describe("Status category"),
+    health: z.enum(["onTrack", "atRisk", "offTrack", "noUpdate"]).optional(),
+    priority: priorityField.optional(),
+    lead: z.string().min(1).optional().describe('Member name, email or id, or "none" to clear'),
+    startDate: z.string().optional().describe('ISO date, or "none" to clear'),
+    targetDate: z.string().optional().describe('ISO date, or "none" to clear'),
+  },
+  async run(args, ctx) {
+    const found = await resolveProject(ctx.workspaceId, args.project);
+    const current = await ProjectModel.findOne({ workspaceId: ctx.workspaceId, id: found.id }).lean<
+      {
+        name: string;
+        summary?: string;
+        description?: string;
+        statusCategory: string;
+        health: string;
+        priority: number;
+        leadId?: string;
+        startDate?: string;
+        targetDate?: string;
+      } | null
+    >();
+    if (!current) throw new ToolError(`No project matches "${args.project}"`);
+
+    const changes: Record<string, unknown> = {};
+    const notes: string[] = [];
+    const isoDate = /^\d{4}-\d{2}-\d{2}(T[\d:.]+Z?)?$/;
+    const dateChange = (field: "startDate" | "targetDate", value: string | undefined): void => {
+      if (value === undefined) return;
+      if (norm(value) === "none") {
+        if (current[field] !== undefined) {
+          changes[field] = null;
+          notes.push(`${field} cleared`);
+        }
+        return;
+      }
+      if (!isoDate.test(value)) throw new ToolError(`${field} must be an ISO date like 2026-09-30, or "none"`);
+      if (value !== current[field]) {
+        changes[field] = value;
+        notes.push(`${field} → ${value}`);
+      }
+    };
+
+    if (args.name !== undefined && args.name.trim() !== current.name) {
+      changes.name = args.name.trim();
+      notes.push(`name → ${changes.name as string}`);
+    }
+    if (args.summary !== undefined && args.summary !== current.summary) {
+      changes.summary = args.summary;
+      notes.push("summary updated");
+    }
+    if (args.description !== undefined && args.description !== current.description) {
+      changes.description = args.description;
+      notes.push("description updated");
+    }
+    if (args.status !== undefined && args.status !== current.statusCategory) {
+      changes.statusCategory = args.status;
+      notes.push(`status ${current.statusCategory} → ${args.status}`);
+    }
+    if (args.health !== undefined && args.health !== current.health) {
+      changes.health = args.health;
+      notes.push(`health ${current.health} → ${args.health}`);
+    }
+    if (args.priority !== undefined) {
+      const next = resolvePriority(args.priority);
+      if (next !== current.priority) {
+        changes.priority = next;
+        notes.push(`priority ${PRIORITY_LABELS[current.priority]} → ${PRIORITY_LABELS[next]}`);
+      }
+    }
+    if (args.lead !== undefined) {
+      if (norm(args.lead) === "none") {
+        if (current.leadId !== undefined) {
+          changes.leadId = null;
+          notes.push("lead cleared");
+        }
+      } else {
+        const lead = await resolveUser(ctx.workspaceId, args.lead);
+        if (lead.id !== current.leadId) {
+          changes.leadId = lead.id;
+          notes.push(`lead → ${lead.displayName}`);
+        }
+      }
+    }
+    dateChange("startDate", args.startDate);
+    dateChange("targetDate", args.targetDate);
+
+    if (notes.length === 0) return `${current.name} already matches those values — nothing changed.`;
+    changes.updatedAt = new Date().toISOString();
+    await applyOrThrow(ctx, [singleTransaction("update", "Project", found.id, changes)], "Could not update the project");
+    return `Updated project ${current.name}\n${notes.map((note) => `- ${note}`).join("\n")}`;
+  },
+});
+
+const updateTeamTool = defineTool({
+  name: "update_team",
+  inputSchema: {
+    team: teamField,
+    name: z.string().min(1).max(100).optional(),
+    description: z.string().max(1000).optional(),
+  },
+  async run(args, ctx) {
+    const team = await resolveTeam(ctx.workspaceId, args.team);
+    const current = await TeamModel.findOne({ workspaceId: ctx.workspaceId, id: team.id }).lean<
+      { name: string; description?: string } | null
+    >();
+    if (!current) throw new ToolError(`No team matches "${args.team}"`);
+    const changes: Record<string, unknown> = {};
+    const notes: string[] = [];
+    if (args.name !== undefined && args.name.trim() !== current.name) {
+      const others = await TeamModel.find({ workspaceId: ctx.workspaceId, id: { $ne: team.id } }).lean<{ name: string }[]>();
+      if (others.some((t) => norm(t.name) === norm(args.name!))) {
+        throw new ToolError(`A team named "${args.name.trim()}" already exists.`);
+      }
+      changes.name = args.name.trim();
+      notes.push(`name → ${changes.name as string}`);
+    }
+    if (args.description !== undefined && args.description !== current.description) {
+      changes.description = args.description;
+      notes.push("description updated");
+    }
+    if (notes.length === 0) return `${team.key} already matches those values — nothing changed.`;
+    await applyOrThrow(ctx, [singleTransaction("update", "Team", team.id, changes)], "Could not update the team");
+    return `Updated team ${team.key}\n${notes.map((note) => `- ${note}`).join("\n")}`;
+  },
+});
+
 /** The catalogue, in the order `tools/list` reports it. */
 export const TOOLS: readonly ToolDefinition[] = [
   listTeamsTool,
@@ -735,6 +1101,13 @@ export const TOOLS: readonly ToolDefinition[] = [
   updateIssueTool,
   addCommentTool,
   createProjectTool,
+  updateProjectTool,
+  updateTeamTool,
+  listMembersTool,
+  createInviteTool,
+  listLabelsTool,
+  createLabelTool,
+  listCommentsTool,
 ];
 
 export function toolByName(name: string): ToolDefinition | undefined {

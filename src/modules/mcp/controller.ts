@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { authenticate, issuer, metadata, toolContext, availableWorkspaces, type Principal } from "./access";
 import { logger } from "../../core/logger";
 import { ToolError } from "./resolvers";
-import { MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION } from "./catalogue";
+import { MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION, toolDoc } from "./catalogue";
 import { zodShapeToJsonSchema } from "./jsonSchema";
 import {
   invalidRequestReason,
@@ -46,11 +46,14 @@ async function handleOne(bag: Record<string, unknown>, principal: Principal): Pr
           name: "list_workspaces", title: "List workspaces",
           description: "List accessible workspace slugs and IDs for the workspace argument.",
           inputSchema: { type: "object", properties: {} },
+          annotations: { readOnlyHint: true, openWorldHint: false },
         },
         ...TOOLS.map(tool => ({
           name: tool.name,
           title: tool.title,
           description: tool.description,
+          // Lets clients skip approval prompts for reads and flag that nothing here deletes data.
+          annotations: { readOnlyHint: !toolDoc(tool.name).writes, destructiveHint: false, openWorldHint: false },
           inputSchema: zodShapeToJsonSchema(
             Object.fromEntries(Object.entries(tool.inputSchema).filter(([key]) => key !== "author")), true,
           ),

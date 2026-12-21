@@ -6,6 +6,10 @@ import { TOOL_DOCS } from "./catalogue";
 
 const mutations: Record<string, [ModelName, "create" | "update"]> = {
   create_team: ["Team", "create"],
+  update_team: ["Team", "update"],
+  create_label: ["Label", "create"],
+  create_invite: ["Invite", "create"],
+  update_project: ["Project", "update"],
   create_project: ["Project", "create"],
   create_issue: ["Issue", "create"],
   update_issue: ["Issue", "update"],

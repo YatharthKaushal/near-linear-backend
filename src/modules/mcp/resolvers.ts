@@ -104,6 +104,18 @@ export async function topSortOrder(workspaceId: string, stateId: string): Promis
   return top ? top.sortOrder - 1 : 1000;
 }
 
+/**
+ * Last-resort substring matches must be unambiguous: silently taking the first of several would
+ * assign work to / file it under the wrong person or project. Zero matches fall through to the
+ * caller's own "no match" error.
+ */
+function uniqueMatch<T>(matches: T[], hint: string, noun: string, label: (item: T) => string): T | undefined {
+  if (matches.length <= 1) return matches[0];
+  throw new ToolError(
+    `"${hint}" matches several ${noun}s (${matches.map(label).join(", ")}). Be more specific.`,
+  );
+}
+
 interface UserDoc {
   id: string;
   email: string;
@@ -123,7 +135,12 @@ export async function resolveUser(workspaceId: string, hint: string): Promise<Us
     all.find((user) => norm(user.name) === needle) ??
     all.find((user) => norm(user.displayName) === needle) ??
     all.find((user) => norm(user.initials) === needle) ??
-    all.find((user) => norm(user.displayName).includes(needle) || norm(user.email).includes(needle));
+    uniqueMatch(
+      all.filter((user) => norm(user.displayName).includes(needle) || norm(user.email).includes(needle)),
+      hint,
+      "member",
+      (user) => user.email,
+    );
   if (!found) {
     const known = all.map((user) => user.displayName).join(", ");
     throw new ToolError(`No member matches "${hint}". Members: ${known}`);
@@ -146,7 +163,12 @@ export async function resolveProject(workspaceId: string, hint: string): Promise
     all.find((project) => project.id === hint) ??
     all.find((project) => project.slug === hint) ??
     all.find((project) => norm(project.name) === needle) ??
-    all.find((project) => norm(project.name).includes(needle));
+    uniqueMatch(
+      all.filter((project) => norm(project.name).includes(needle)),
+      hint,
+      "project",
+      (project) => project.name,
+    );
   if (!found) throw new ToolError(`No project matches "${hint}"`);
   return found;
 }
