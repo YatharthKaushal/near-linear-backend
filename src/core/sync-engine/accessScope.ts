@@ -41,9 +41,11 @@ export async function placementOf(workspaceId: string, modelName: ModelName, row
     case "ProjectPhase":
       return { projectId: str(row.projectId) };
     case "Task": {
-      // A task sits in the project it is attached to, directly or through a phase. The stored
-      // `projectId` is server-derived, so on create (before the hook has run) work it out from the
-      // attachment instead of trusting a client value.
+      // A task sits in the project it is attached to, directly or through a phase. Once stored,
+      // `projectId` is server-derived and authoritative (it survives the phase being deleted, which
+      // matters for the delete event). Only a row that has none yet (a create, before the hook has
+      // run) is worked out from its attachment, never from a client-supplied value.
+      if (typeof row.projectId === "string" && row.projectId !== "") return { projectId: row.projectId };
       if (str(row.entityType) === "project") return { projectId: str(row.entityId) };
       if (str(row.entityType) === "phase") {
         const phase = await ProjectPhaseModel.findOne({ workspaceId, id: str(row.entityId) }).select("projectId").lean<Row | null>();

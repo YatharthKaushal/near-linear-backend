@@ -51,7 +51,9 @@ export async function taskBeforeApply(ctx: HookContext): Promise<void> {
   const isCreator = existing.creatorId === userId;
   const isAssignee = existing.assigneeId === userId;
   const effective = await getEffectiveAttributes(userId, workspaceId);
-  const manages = access.seeAll || (projectId !== undefined && can(userId, effective, "project:manage", { projectId }));
+  // `seeAll` is about what someone may READ (it is true for everyone while project access is not
+  // enforced), so it must not decide who may change a task: only the project:manage grant does.
+  const manages = projectId !== undefined && can(userId, effective, "project:manage", { projectId });
 
   if (ctx.kind === "delete") {
     if (!isCreator && !manages) throw new TransactionRejected("Only the task's creator, or whoever manages its project, can delete it");
