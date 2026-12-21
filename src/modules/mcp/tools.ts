@@ -1121,6 +1121,43 @@ const updateTeamTool = defineTool({
   },
 });
 
+/**
+ * add_team_member / remove_team_member: edit a team's member list. A team with NO member list is
+ * open to everyone (every member already belongs to it), so neither tool can meaningfully add to or
+ * remove from it - they say so instead of silently turning an open team into a closed one.
+ */
+function teamMembershipTool(adding: boolean) {
+  return defineTool({
+    name: adding ? "add_team_member" : "remove_team_member",
+    inputSchema: {
+      team: teamField,
+      member: z.string().min(1).describe("Member name, email or id"),
+    },
+    async run(args, ctx) {
+      const team = await resolveTeam(ctx.workspaceId, args.team);
+      const user = await resolveUser(ctx.workspaceId, args.member);
+      const current = await TeamModel.findOne({ workspaceId: ctx.workspaceId, id: team.id }).lean<
+        { memberIds?: string[] } | null
+      >();
+      if (!current) throw new ToolError(`No team matches "${args.team}"`);
+      if (current.memberIds === undefined) {
+        throw new ToolError(
+          `${team.key} has no member list: it is open to everyone, so ${user.displayName} already belongs to it. Give the team a member list in the app first if you want to restrict it.`,
+        );
+      }
+      const isMember = current.memberIds.includes(user.id);
+      if (adding === isMember) {
+        return `${user.displayName} ${isMember ? "is already" : "is not"} on ${team.key} — nothing changed.`;
+      }
+      const memberIds = adding ? [...current.memberIds, user.id] : current.memberIds.filter((id) => id !== user.id);
+      await applyOrThrow(ctx, [singleTransaction("update", "Team", team.id, { memberIds })], "Could not change the team's members");
+      return `${adding ? "Added" : "Removed"} ${user.displayName} ${adding ? "to" : "from"} team ${team.key} (${memberIds.length} member${memberIds.length === 1 ? "" : "s"}).`;
+    },
+  });
+}
+const addTeamMemberTool = teamMembershipTool(true);
+const removeTeamMemberTool = teamMembershipTool(false);
+
 /** The catalogue, in the order `tools/list` reports it. */
 export const TOOLS: readonly ToolDefinition[] = [
   listTeamsTool,
@@ -1135,6 +1172,8 @@ export const TOOLS: readonly ToolDefinition[] = [
   createProjectTool,
   updateProjectTool,
   updateTeamTool,
+  addTeamMemberTool,
+  removeTeamMemberTool,
   listMembersTool,
   createInviteTool,
   listLabelsTool,

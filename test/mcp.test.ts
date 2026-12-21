@@ -233,6 +233,8 @@ describe("MCP server (Phase 13)", () => {
         "create_project",
         "update_project",
         "update_team",
+        "add_team_member",
+        "remove_team_member",
         "list_members",
         "create_invite",
         "list_labels",

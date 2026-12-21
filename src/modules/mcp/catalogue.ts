@@ -40,6 +40,19 @@ export const TOOL_DOCS: readonly ToolDoc[] = [
     writes: true,
   },
   {
+    name: "add_team_member",
+    title: "Add a member to a team",
+    description:
+      "Add a workspace member to a team's member list. A team with no member list is open to everyone and cannot be added to. Requires team management permission.",
+    writes: true,
+  },
+  {
+    name: "remove_team_member",
+    title: "Remove a member from a team",
+    description: "Remove a member from a team's member list. Requires team management permission.",
+    writes: true,
+  },
+  {
     name: "list_members",
     title: "List members",
     description:

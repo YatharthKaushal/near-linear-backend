@@ -215,6 +215,28 @@ describe("MCP management tools", () => {
     expect(denied.body.result.isError).toBe(true);
   });
 
+  it("add_team_member / remove_team_member edit a closed team's list, refuse an open one, admin-gated", async () => {
+    const user = await UserModel.findOne({ id: managerId }).lean<{ displayName: string; email: string }>();
+    const hint = user!.email;
+    // Open team (no member list): refused with an explanation, nothing changed.
+    await TeamModel.updateOne({ id: TEAM_ID }, { $unset: { memberIds: "" } });
+    const open = await call("add_team_member", { team: TEAM_KEY, member: hint });
+    expect(open.body.result.isError).toBe(true);
+    expect(text(open)).toContain("open to everyone");
+
+    await TeamModel.updateOne({ id: TEAM_ID }, { $set: { memberIds: [] } });
+    const added = await call("add_team_member", { team: TEAM_KEY, member: hint });
+    expect(added.body.result.isError, text(added)).toBe(false);
+    expect((await TeamModel.findOne({ id: TEAM_ID }).lean<{ memberIds: string[] }>())!.memberIds).toContain(managerId);
+    expect(text(await call("add_team_member", { team: TEAM_KEY, member: hint }))).toContain("nothing changed");
+
+    const denied = await call("remove_team_member", { team: TEAM_KEY, member: hint }, plainToken);
+    expect(denied.body.result.isError).toBe(true);
+    const removed = await call("remove_team_member", { team: TEAM_KEY, member: hint });
+    expect(removed.body.result.isError, text(removed)).toBe(false);
+    expect((await TeamModel.findOne({ id: TEAM_ID }).lean<{ memberIds: string[] }>())!.memberIds).not.toContain(managerId);
+  });
+
   it("create_invite returns a working accept link, once per address, admin-gated", async () => {
     const email = `mcp-invitee-${randomUUID().slice(0, 8)}@example.test`;
     createdInviteEmails.push(email);
