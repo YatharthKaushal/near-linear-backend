@@ -39,6 +39,7 @@ export async function placementOf(workspaceId: string, modelName: ModelName, row
     case "Milestone":
     case "ProjectUpdate":
     case "ProjectPhase":
+    case "ProjectFile":
       return { projectId: str(row.projectId) };
     case "Task": {
       // A task sits in the project it is attached to, directly or through a phase. Once stored,
@@ -125,6 +126,7 @@ export async function readFilterFor(
     case "Milestone":
     case "ProjectUpdate":
     case "ProjectPhase":
+    case "ProjectFile":
     case "Task":
       return { projectId: { $in: projects } };
     case "Issue":

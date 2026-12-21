@@ -9,6 +9,12 @@ import { InviteModel, inviteAfterApply, inviteRowSchema } from "../../modules/in
 import { IssueModel, issueAfterApply, issueBeforeApply, issueRowSchema } from "../../modules/issues";
 import { LabelModel, labelRowSchema } from "../../modules/labels";
 import { MilestoneModel, milestoneRowSchema } from "../../modules/milestones";
+import {
+  ProjectFileModel,
+  projectFileAfterApply,
+  projectFileAuthorizationFor,
+  projectFileRowSchema,
+} from "../../modules/project-files";
 import { ProjectPhaseModel, phaseBeforeApply, projectPhaseRowSchema } from "../../modules/phases";
 import { StageModel, requireStageOf, stageBeforeApply, stageRowSchema } from "../../modules/stages";
 import { TaskModel, taskBeforeApply, taskRowSchema } from "../../modules/tasks";
@@ -31,7 +37,7 @@ import {
 } from "../../modules/view-preferences";
 import { WorkflowStateModel, workflowStateRowSchema } from "../../modules/workflow-states";
 import { WorkspaceModel, workspaceRowSchema } from "../../modules/workspaces";
-import { attribute, attributeOrOwner, member, owner, type AuthzRequirement } from "./authorization";
+import { attribute, attributeOrOwner, member, owner, serverOnly, type AuthzRequirement } from "./authorization";
 import { toUpdateSchema } from "./validation";
 import type { ModelName, TransactionKind } from "./wireTypes";
 
@@ -273,6 +279,20 @@ export const REGISTRY: Record<ModelName, RegistryEntry> = {
     // Who may create, change or delete a task depends on its project; taskBeforeApply decides.
     authorizationFor: always(member()),
     hooks: { beforeApply: taskBeforeApply },
+  },
+  /**
+   * Files uploaded to a project. Only the upload route creates them, after the bytes are on disk
+   * (modules/project-files/routes.ts); through here a person renames, recategorises, describes or
+   * deletes one, under the same rules as issues in the project. Deleting removes the bytes too.
+   */
+  ProjectFile: {
+    model: ProjectFileModel,
+    createSchema: projectFileRowSchema,
+    updateSchema: toUpdateSchema(projectFileRowSchema),
+    identityFields: ["creatorId"],
+    serverOwnedFields: ["projectId", "slug", "mimeType", "extension", "sizeBytes", "sha256", "storagePath"],
+    authorizationFor: (kind) => (kind === "create" ? serverOnly() : projectFileAuthorizationFor(kind)),
+    hooks: { afterApply: projectFileAfterApply },
   },
   Cycle: {
     model: CycleModel,

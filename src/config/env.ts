@@ -1,6 +1,9 @@
 import "dotenv/config";
 import { z } from "zod";
 
+/** An unset or empty variable counts as absent, so its default (or "off") applies. */
+const emptyToUndefined = (value: unknown): unknown => (value === "" ? undefined : value);
+
 /**
  * Single validated source of truth for every environment variable this backend reads.
  * Every other module imports `env` from here — never `process.env` directly — so a
@@ -39,6 +42,15 @@ const envSchema = z.object({
   SIGNUP_REQUIRE_INVITE: z.enum(["true", "false"]).optional(),
 
   // Auth (Phase 3+). Access tokens are signed with this — 32+ chars so it's not brute-forceable.
+  /**
+   * Where project files and pasted attachments are stored, on this server's own disk. Relative paths
+   * are from the backend's working directory. On the EC2 server the server-config workflow sets it
+   * to a folder outside the releases, so a deploy never empties it.
+   */
+  UPLOADS_DIR: z.preprocess(emptyToUndefined, z.string().default("data/uploads")),
+  /** The largest single file accepted, in megabytes. */
+  UPLOADS_MAX_FILE_MB: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(10_240).default(50)),
+
   JWT_ACCESS_SECRET: z.string().min(32, "JWT_ACCESS_SECRET must be at least 32 characters"),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
 

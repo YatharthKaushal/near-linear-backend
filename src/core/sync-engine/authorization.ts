@@ -27,10 +27,25 @@ export interface AttributeOrOwnerRequirement {
 export interface MemberRequirement {
   kind: "member";
 }
-export type AuthzRequirement = OwnerRequirement | AttributeRequirement | AttributeOrOwnerRequirement | MemberRequirement;
+/**
+ * Never allowed through the sync engine. For rows only a server route may create (a project file
+ * exists only after its bytes are on disk), so a client cannot invent one pointing at a stored path.
+ */
+export interface ServerOnlyRequirement {
+  kind: "serverOnly";
+}
+export type AuthzRequirement =
+  | OwnerRequirement
+  | AttributeRequirement
+  | AttributeOrOwnerRequirement
+  | MemberRequirement
+  | ServerOnlyRequirement;
 
 export function attribute(...keys: string[]): AttributeRequirement {
   return { kind: "attribute", keys };
+}
+export function serverOnly(): ServerOnlyRequirement {
+  return { kind: "serverOnly" };
 }
 export function member(): MemberRequirement {
   return { kind: "member" };
@@ -67,6 +82,7 @@ export function checkAuthorized(params: AuthzCheckParams): boolean {
     return resource?.[field] === actorUserId;
   };
 
+  if (requirement.kind === "serverOnly") return false;
   if (requirement.kind === "member") return true;
   if (requirement.kind === "owner") {
     return ownerCheck(requirement.field);

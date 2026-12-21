@@ -8,6 +8,8 @@ import { IntegrationRuleModel } from "../../modules/integrations/ruleModel";
 import { IssueModel } from "../../modules/issues";
 import { assigneesOf } from "../../modules/issues/model";
 import { ProjectPhaseModel } from "../../modules/phases/model";
+import { removeProjectFileBlobs } from "../../modules/project-files/hooks";
+import { ProjectFileModel } from "../../modules/project-files/model";
 import { TaskModel } from "../../modules/tasks/model";
 import { LabelModel } from "../../modules/labels";
 import { MilestoneModel } from "../../modules/milestones";
@@ -128,6 +130,10 @@ export async function cascadeDelete(modelName: ModelName, id: string, workspaceI
       }
       // Every task on the project, directly or through a phase, carries its projectId.
       await cascadeDeleteRows(workspaceId, TaskModel, "Task", { projectId: id }, scope);
+      // Its uploaded files go with it, bytes included.
+      const files = await ProjectFileModel.find({ ...scope, projectId: id }).select("storagePath").lean<{ storagePath?: string }[]>();
+      await cascadeDeleteRows(workspaceId, ProjectFileModel, "ProjectFile", { projectId: id }, scope);
+      await removeProjectFileBlobs(files);
       await cascadeDeleteRows(workspaceId, ProjectUpdateModel, "ProjectUpdate", { projectId: id }, scope);
       await cascadeDeleteRows(workspaceId, ActivityModel, "Activity", { projectId: id }, scope);
       await cascadeDeleteRows(workspaceId, FavoriteModel, "Favorite", { entityType: "project", entityId: id }, scope);

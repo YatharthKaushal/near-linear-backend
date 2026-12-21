@@ -1,4 +1,6 @@
 import { discovery, mcpAuth } from "./modules/mcp/oauth";
+import { projectFilesRouter } from "./modules/project-files";
+import { uploadsRouter } from "./modules/uploads";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type Express } from "express";
@@ -50,6 +52,11 @@ export function createApp(): Express {
   app.use("/api/integrations", integrationsWebhookRouter);
   // Same reasoning, same pattern — see modules/mcp/routes.ts's doc comment (Phase 13).
   app.use("/api/mcp", mcpRouter);
+
+  // Project files and pasted attachments: the request body IS the file, so these mount before the
+  // JSON parser (the routers authenticate themselves).
+  app.use("/projects/:projectId/files", projectFilesRouter);
+  app.use("/uploads", uploadsRouter);
 
   // Default express.json() limit is 100kb — nowhere near enough for the contract's
   // ATTACHMENT_INLINE_MAX_BYTES (1MB raw -> ~1.34MB base64), and a mutation batch can carry
