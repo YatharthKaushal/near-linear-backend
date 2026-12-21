@@ -270,4 +270,55 @@ describe("Phase 15: server-side cascade on delete", () => {
     expect(issue?.assigneeId).toBeUndefined();
     expect(issue?.subscriberIds).toEqual([]);
   });
+
+  it("keeps assigneeId equal to the first of assigneeIds, whichever field a write sets", async () => {
+    const a = randomUUID();
+    const b = randomUUID();
+    const issueId = await createTestIssue({ assigneeIds: [a, b, a] });
+    const read = async () => IssueModel.findOne({ workspaceId: WORKSPACE_ID, id: issueId }).lean();
+
+    // Created with a list: duplicates dropped, the first is the single assignee.
+    expect((await read())?.assigneeIds).toEqual([a, b]);
+    expect((await read())?.assigneeId).toBe(a);
+
+    // A single-assignee write (MCP, a menu) replaces the whole list.
+    expect((await mutate(adminCookie, [tx("update", "Issue", issueId, { assigneeId: b })])).body.ok).toBe(true);
+    expect((await read())?.assigneeIds).toEqual([b]);
+    expect((await read())?.assigneeId).toBe(b);
+
+    // A list write moves assigneeId with it.
+    expect((await mutate(adminCookie, [tx("update", "Issue", issueId, { assigneeIds: [a, b] })])).body.ok).toBe(true);
+    expect((await read())?.assigneeId).toBe(a);
+
+    // Clearing either field clears both.
+    expect((await mutate(adminCookie, [tx("update", "Issue", issueId, { assigneeId: null })])).body.ok).toBe(true);
+    expect((await read())?.assigneeIds).toBeUndefined();
+    expect((await read())?.assigneeId).toBeUndefined();
+  });
+
+  it("deleting a User takes them out of assigneeIds and moves assigneeId to the next person", async () => {
+    const leaving = randomUUID();
+    const staying = randomUUID();
+    await UserModel.create({
+      id: leaving,
+      workspaceId: WORKSPACE_ID,
+      email: `${leaving}@example.test`,
+      name: "Leaving",
+      displayName: "Leaving",
+      initials: "LV",
+      avatarColor: "#000000",
+      role: "member",
+    });
+    const shared = await createTestIssue({ assigneeIds: [leaving, staying] });
+    const alone = await createTestIssue({ assigneeIds: [leaving] });
+
+    expect((await mutate(adminCookie, [tx("delete", "User", leaving)])).body.ok).toBe(true);
+
+    const sharedRow = await IssueModel.findOne({ workspaceId: WORKSPACE_ID, id: shared }).lean();
+    expect(sharedRow?.assigneeIds).toEqual([staying]);
+    expect(sharedRow?.assigneeId).toBe(staying);
+    const aloneRow = await IssueModel.findOne({ workspaceId: WORKSPACE_ID, id: alone }).lean();
+    expect(aloneRow?.assigneeIds).toBeUndefined();
+    expect(aloneRow?.assigneeId).toBeUndefined();
+  });
 });

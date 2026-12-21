@@ -27,6 +27,7 @@ import { mintInviteLink } from "../invites/link";
 import { UserModel } from "../users";
 import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
 import { IssueModel } from "../issues";
+import { assigneesOf } from "../issues/model";
 import { LabelModel } from "../labels";
 import { ProjectModel } from "../projects";
 import { TeamModel } from "../teams";
@@ -55,6 +56,7 @@ import {
   statesForTeam,
   topSortOrder,
   userName,
+  userNames,
 } from "./resolvers";
 
 export interface ToolContext {
@@ -144,6 +146,7 @@ interface IssueDoc {
   stateId: string;
   priority: number;
   assigneeId?: string;
+  assigneeIds?: string[];
   creatorId: string;
   teamId: string;
   projectId?: string;
@@ -161,7 +164,7 @@ async function describeIssue(workspaceId: string, issue: IssueDoc): Promise<stri
     issue.title,
     `[${await stateName(workspaceId, issue.stateId)}]`,
     PRIORITY_LABELS[issue.priority],
-    await userName(workspaceId, issue.assigneeId),
+    await userNames(workspaceId, issue),
   ];
   if (issue.projectId !== undefined) {
     const project = await ProjectModel.findOne({ workspaceId, id: issue.projectId }).lean<{ name: string } | null>();
@@ -351,7 +354,10 @@ const listIssuesTool = defineTool({
       }
       query.stateId = { $in: ids };
     }
-    if (args.assignee !== undefined) query.assigneeId = (await resolveUser(ctx.workspaceId, args.assignee)).id;
+    if (args.assignee !== undefined) {
+      const who = (await resolveUser(ctx.workspaceId, args.assignee)).id;
+      query.$or = [{ assigneeId: who }, { assigneeIds: who }]; // anyone on the issue, not just its first assignee
+    }
     if (args.project !== undefined) query.projectId = (await resolveProject(ctx.workspaceId, args.project)).id;
 
     const all = await IssueModel.find({ ...query, ...(await issueScope(ctx)) }).lean<IssueDoc[]>();
@@ -397,7 +403,7 @@ const getIssueTool = defineTool({
       `Team: ${team?.name ?? issue.teamId}`,
       `State: ${await stateName(ctx.workspaceId, issue.stateId)}`,
       `Priority: ${PRIORITY_LABELS[issue.priority]}`,
-      `Assignee: ${await userName(ctx.workspaceId, issue.assigneeId)}`,
+      `Assignee: ${await userNames(ctx.workspaceId, issue)}`,
       `Creator: ${await userName(ctx.workspaceId, issue.creatorId)}`,
       `Labels: ${labels.length > 0 ? labels.map((l) => l.name).join(", ") : "none"}`,
       `Project: ${issue.projectId !== undefined ? (project?.name ?? "unknown") : "none"}`,
@@ -576,13 +582,14 @@ const updateIssueTool = defineTool({
     }
     if (args.assignee !== undefined) {
       if (norm(args.assignee) === "none") {
-        if (issue.assigneeId !== undefined) {
+        if (assigneesOf(issue).length > 0) {
           changes.assigneeId = null; // wire null clears a field (§5.4)
           notes.push("unassigned");
         }
       } else {
         const user = await resolveUser(ctx.workspaceId, args.assignee);
-        if (user.id !== issue.assigneeId) {
+        // This tool names one person, so it replaces everyone on the issue with them.
+        if (assigneesOf(issue).join() !== user.id) {
           changes.assigneeId = user.id;
           notes.push(`assignee → ${user.displayName}`);
         }

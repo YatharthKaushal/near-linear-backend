@@ -12,6 +12,8 @@ export const issueRowSchema = z.object({
   stateId: z.string(),
   priority: priorityValidator,
   assigneeId: z.string().optional(),
+  /** Everyone on the issue; the server keeps `assigneeId` as the first. */
+  assigneeIds: z.array(z.string()).optional(),
   creatorId: z.string(),
   labelIds: z.array(z.string()),
   projectId: z.string().optional(),

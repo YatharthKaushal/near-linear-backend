@@ -8,6 +8,7 @@
  */
 
 import { IssueModel } from "../issues";
+import { assigneesOf } from "../issues/model";
 import { LabelModel } from "../labels";
 import { ProjectModel } from "../projects";
 import { TeamModel } from "../teams";
@@ -248,4 +249,14 @@ export async function userName(workspaceId: string, userId: string | undefined):
 
 export function bullets(lines: readonly string[], empty: string): string {
   return lines.length === 0 ? empty : lines.map((line) => `- ${line}`).join("\n");
+}
+
+/** Everyone on an issue, by name ("Unassigned" when nobody is). */
+export async function userNames(
+  workspaceId: string,
+  issue: { assigneeId?: string; assigneeIds?: string[] },
+): Promise<string> {
+  const ids = assigneesOf(issue);
+  if (ids.length === 0) return "Unassigned";
+  return (await Promise.all(ids.map((id) => userName(workspaceId, id)))).join(", ");
 }

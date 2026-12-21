@@ -10,7 +10,7 @@ import { ProjectModel } from "../projects";
 import { TeamModel } from "../teams";
 import { UserModel } from "../users";
 import { WorkflowStateModel, WorkflowTransitionRuleModel } from "../workflow-states";
-import { IssueModel } from "./model";
+import { IssueModel, assigneesOf } from "./model";
 
 /** frontend/src/lib/data/types.ts:ATTACHMENT_INLINE_MAX_BYTES — enforced server-side too (Phase 8, task 6). */
 const ATTACHMENT_INLINE_MAX_BYTES = 1_000_000;
@@ -38,6 +38,7 @@ export async function issueBeforeApply(ctx: HookContext): Promise<void> {
   }
 
   if (ctx.kind === "create" || ctx.kind === "update") {
+    syncAssignees(ctx);
     dropEmptyReactionBuckets(ctx);
     enforceAttachmentSizeLimit(ctx);
   }
@@ -101,14 +102,20 @@ export async function issueAfterApply(ctx: HookContext): Promise<void> {
     );
   }
 
-  if ("assigneeId" in ctx.data && ctx.data.assigneeId !== existing.assigneeId) {
-    const oldId = existing.assigneeId as string | undefined;
-    const newId = ctx.data.assigneeId as string | null;
-    const [oldUser, newUser] = await Promise.all([
-      oldId ? UserModel.findOne({ workspaceId, id: oldId }).lean<{ displayName: string } | null>() : null,
-      newId ? UserModel.findOne({ workspaceId, id: newId }).lean<{ displayName: string } | null>() : null,
-    ]);
-    pushActivity("assigneeChanged", oldUser?.displayName, newUser?.displayName ?? undefined);
+  if ("assigneeIds" in ctx.data || "assigneeId" in ctx.data) {
+    const oldIds = assigneesOf(existing);
+    const newIds = assigneesOf({
+      assigneeId: ctx.data.assigneeId ?? undefined,
+      assigneeIds: ctx.data.assigneeIds ?? undefined,
+    });
+    if (oldIds.join() !== newIds.join()) {
+      const users = await UserModel.find({ workspaceId, id: { $in: [...oldIds, ...newIds] } }).lean<
+        { id: string; displayName: string }[]
+      >();
+      const names = (ids: string[]): string | undefined =>
+        ids.map((id) => users.find((u) => u.id === id)?.displayName ?? id).join(", ") || undefined;
+      pushActivity("assigneeChanged", names(oldIds), names(newIds));
+    }
   }
 
   if (Array.isArray(ctx.data.labelIds)) {
@@ -314,5 +321,37 @@ function enforceAttachmentSizeLimit(ctx: HookContext): void {
         `Attachment "${label}" exceeds the ${ATTACHMENT_INLINE_MAX_BYTES}-byte inline limit`,
       );
     }
+  }
+}
+
+/**
+ * `assigneeIds` is everyone on the issue and `assigneeId` its first entry. A write that sets only
+ * `assigneeId` (MCP, a single-assignee menu) replaces the list; one that sets only the list moves
+ * `assigneeId` with it. Either way both ride out in the delta, so the two never drift.
+ */
+function syncAssignees(ctx: HookContext): void {
+  const data = ctx.data;
+  if (!("assigneeIds" in data) && !("assigneeId" in data)) return;
+  const ids =
+    "assigneeIds" in data
+      ? [
+          ...new Set(
+            (Array.isArray(data.assigneeIds) ? (data.assigneeIds as unknown[]) : []).filter(
+              (id): id is string => typeof id === "string" && id !== "",
+            ),
+          ),
+        ]
+      : typeof data.assigneeId === "string" && data.assigneeId !== ""
+        ? [data.assigneeId]
+        : [];
+  if (ids.length > 0) {
+    data.assigneeIds = ids;
+    data.assigneeId = ids[0];
+  } else if (ctx.kind === "update") {
+    data.assigneeIds = null;
+    data.assigneeId = null;
+  } else {
+    delete data.assigneeIds;
+    delete data.assigneeId;
   }
 }

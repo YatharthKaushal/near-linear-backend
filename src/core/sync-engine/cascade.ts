@@ -6,6 +6,7 @@ import { FavoriteModel } from "../../modules/favorites";
 import { InitiativeModel } from "../../modules/initiatives";
 import { IntegrationRuleModel } from "../../modules/integrations/ruleModel";
 import { IssueModel } from "../../modules/issues";
+import { assigneesOf } from "../../modules/issues/model";
 import { LabelModel } from "../../modules/labels";
 import { MilestoneModel } from "../../modules/milestones";
 import { NotificationModel } from "../../modules/notifications";
@@ -50,6 +51,26 @@ async function cascadeClearField(
   await model.updateMany({ ...scope, [field]: matchValue }, { $unset: { [field]: "" } });
   for (const row of rows) {
     await recordAction(workspaceId, dependentModelName, row.id, "U", { id: row.id, [field]: null });
+  }
+}
+
+/**
+ * Takes a deleted user off every issue they are assigned to: out of `assigneeIds`, and `assigneeId`
+ * (the list's first entry) moves to whoever is next, or clears when nobody is left.
+ */
+async function cascadeRemoveAssignee(workspaceId: string, userId: string, scope: { workspaceId: string }): Promise<void> {
+  const rows = (await IssueModel.find({ ...scope, $or: [{ assigneeId: userId }, { assigneeIds: userId }] })
+    .select("id assigneeId assigneeIds")
+    .lean()) as unknown as { id: string; assigneeId?: string; assigneeIds?: string[] }[];
+  for (const row of rows) {
+    const remaining = assigneesOf(row).filter((assignee) => assignee !== userId);
+    if (remaining.length > 0) {
+      await IssueModel.updateOne({ ...scope, id: row.id }, { $set: { assigneeIds: remaining, assigneeId: remaining[0] } });
+      await recordAction(workspaceId, "Issue", row.id, "U", { id: row.id, assigneeIds: remaining, assigneeId: remaining[0] });
+    } else {
+      await IssueModel.updateOne({ ...scope, id: row.id }, { $unset: { assigneeIds: "", assigneeId: "" } });
+      await recordAction(workspaceId, "Issue", row.id, "U", { id: row.id, assigneeIds: null, assigneeId: null });
+    }
   }
 }
 
@@ -159,7 +180,7 @@ export async function cascadeDelete(modelName: ModelName, id: string, workspaceI
       return;
     }
     case "User": {
-      await cascadeClearField(workspaceId, IssueModel, "Issue", "assigneeId", id, scope);
+      await cascadeRemoveAssignee(workspaceId, id, scope);
       await cascadePullFromArray(workspaceId, IssueModel, "Issue", "subscriberIds", id, scope);
       await cascadeClearField(workspaceId, ProjectModel, "Project", "leadId", id, scope);
       await cascadePullFromArray(workspaceId, ProjectModel, "Project", "memberIds", id, scope);

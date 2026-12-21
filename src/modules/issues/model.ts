@@ -15,7 +15,8 @@ const issueSchema = wireSchema({
   description: { type: String, required: false },
   stateId: { type: String, required: true },
   priority: { type: Number, enum: [0, 1, 2, 3, 4], required: true },
-  assigneeId: { type: String, required: false },
+  assigneeId: { type: String, required: false }, // the first of assigneeIds
+  assigneeIds: { type: [String], required: false, default: undefined }, // everyone on the issue; see assigneesOf
   creatorId: { type: String, required: true },
   labelIds: { type: [String], required: true }, // always present, may be []
   projectId: { type: String, required: false },
@@ -52,7 +53,19 @@ issueSchema.index({ workspaceId: 1, parentId: 1 }); // Phase 8, task 5 — the s
 issueSchema.index({ workspaceId: 1, stateId: 1, sortOrder: 1 });
 // My Issues (frontend) and the MCP list_issues/get_issue tools both filter/join on assignee.
 issueSchema.index({ workspaceId: 1, assigneeId: 1 });
+issueSchema.index({ workspaceId: 1, assigneeIds: 1 });
 // Project overview issue counts (list_projects, get_issue's reverse project lookup) filter on this.
 issueSchema.index({ workspaceId: 1, projectId: 1 });
 
 export const IssueModel = model("Issue", issueSchema, "issues");
+
+/**
+ * Everyone on an issue. `assigneeIds` lists them and `assigneeId` is kept as the first, so code that
+ * reads one assignee keeps working. A row without the list (written before it existed) has just its
+ * `assigneeId`.
+ */
+export function assigneesOf(issue: { assigneeId?: unknown; assigneeIds?: unknown }): string[] {
+  const ids = Array.isArray(issue.assigneeIds) ? (issue.assigneeIds as string[]) : [];
+  if (ids.length > 0 && ids[0] === issue.assigneeId) return ids;
+  return typeof issue.assigneeId === "string" ? [issue.assigneeId] : [];
+}
