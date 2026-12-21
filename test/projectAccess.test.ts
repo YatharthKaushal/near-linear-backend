@@ -545,4 +545,68 @@ describe("project-level access (Phase 19)", { timeout: 120_000 }, () => {
       expect(all.text).toContain(idents[inOther]);
     });
   });
+
+  describe("teams (team admin)", () => {
+    const teamRow = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, key: `TD${randomUUID().slice(0, 3).toUpperCase()}`, name: id, icon: "Team", color: "#000000", sortOrder: 99,
+      cyclesEnabled: false, triageEnabled: false, issueCounter: 0, createdAt: now(), updatedAt: now(), ...extra,
+    });
+    const projectRow = (id: string, teamIds: string[]) => ({
+      id, name: id, icon: "📦", color: "#000000", statusCategory: "started", health: "noUpdate", priority: 0,
+      memberIds: [], teamIds, sortOrder: 1, createdAt: now(), updatedAt: now(),
+    });
+
+    it("deleting a team removes its issues, its own projects and statuses, and unlinks shared projects - admin only", async () => {
+      const doomed = `t-doomed-${randomUUID().slice(0, 6)}`;
+      const keep = `t-keep-${randomUUID().slice(0, 6)}`;
+      const doomedState = `s-doomed-${randomUUID().slice(0, 6)}`;
+      const ownProject = `p-own-${randomUUID().slice(0, 6)}`;
+      const sharedProject = `p-shared-${randomUUID().slice(0, 6)}`;
+      const issueId = randomUUID();
+      const created = await mutate(
+        adminCookie,
+        tx("create", "Team", doomed, teamRow(doomed)),
+        tx("create", "Team", keep, teamRow(keep)),
+        tx("create", "WorkflowState", doomedState, { id: doomedState, teamId: doomed, name: "Todo", color: "#e2e2e2", category: "unstarted", position: 0, createdAt: now(), updatedAt: now() }),
+        tx("create", "Project", ownProject, projectRow(ownProject, [doomed])),
+        tx("create", "Project", sharedProject, projectRow(sharedProject, [doomed, keep])),
+      );
+      expect(created.body.ok, JSON.stringify(created.body)).toBe(true);
+      expect((await mutate(adminCookie, { ...issue(issueId, { teamId: doomed, stateId: doomedState }) })).body.ok).toBe(true);
+
+      // A member (no team:delete) is refused; the team is untouched.
+      const refused = await mutate(users.member.cookie, tx("delete", "Team", doomed));
+      expect(firstRejection(refused.body)).toMatch(/Not authorized|Unknown Team/);
+
+      const deleted = await mutate(adminCookie, tx("delete", "Team", doomed));
+      expect(deleted.body.ok, JSON.stringify(deleted.body)).toBe(true);
+      expect(await visible(adminCookie, "Team")).not.toContain(doomed);
+      expect(await visible(adminCookie, "Issue")).not.toContain(issueId);
+      expect(await visible(adminCookie, "WorkflowState")).not.toContain(doomedState);
+      const projects = await visible(adminCookie, "Project");
+      expect(projects).not.toContain(ownProject);
+      expect(projects).toContain(sharedProject);
+      const shared = parseNdjson(await bootstrap(adminCookie)).find((r) => r.model === "Project" && r.data.id === sharedProject)!;
+      expect(shared.data.teamIds).toEqual([keep]);
+    });
+
+    it("lets someone granted team:manage create a team (and its statuses) even with project access on", async () => {
+      const creator = await makeMember("Access TeamMaker");
+      const role = await RoleModel.create({ workspaceId: WORKSPACE_ID, name: `teammakers-${randomUUID().slice(0, 6)}`, kind: "workspace", attributeIds: [] });
+      const attr = await (await import("../src/core/authz")).AttributeModel.findOne({ key: "team:manage" }).lean();
+      await RoleModel.updateOne({ _id: role._id }, { $set: { attributeIds: [attr!._id] } });
+      await RoleAssignmentModel.create({ userId: creator.id, roleId: role._id, workspaceId: WORKSPACE_ID });
+
+      const id = `t-made-${randomUUID().slice(0, 6)}`;
+      const stateId2 = `s-made-${randomUUID().slice(0, 6)}`;
+      const res = await mutate(
+        creator.cookie,
+        tx("create", "Team", id, teamRow(id, { memberIds: [creator.id] })),
+        tx("create", "WorkflowState", stateId2, { id: stateId2, teamId: id, name: "Todo", color: "#e2e2e2", category: "unstarted", position: 0, createdAt: now(), updatedAt: now() }),
+      );
+      expect(res.body.ok, JSON.stringify(res.body)).toBe(true);
+      expect(await visible(creator.cookie, "Team")).toContain(id);
+      expect(await visible(creator.cookie, "WorkflowState")).toContain(stateId2);
+    });
+  });
 });

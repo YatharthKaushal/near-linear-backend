@@ -40,8 +40,19 @@ export const ATTRIBUTE_CATALOGUE: AttributeDefinition[] = [
   {
     key: "team:manage",
     name: "Manage teams",
-    description: "Edit team settings, workflow states, and membership",
+    description: "Create teams, and edit their settings, workflow statuses and members",
     scope: "team",
+  },
+  /**
+   * Destructive and cross-cutting: deleting a team deletes its issues and every project that belongs
+   * to it alone (sync-engine/cascade.ts), so it is workspace-wide only and apart from team:manage.
+   * The admin role holds it; anyone else only if an admin grants it.
+   */
+  {
+    key: "team:delete",
+    name: "Delete teams",
+    description: "Delete a team, along with its issues and the projects that belong only to it",
+    scope: "workspace",
   },
   { key: "comment:create", name: "Comment", description: "Post comments on issues", scope: "team" },
   {

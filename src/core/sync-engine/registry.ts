@@ -99,7 +99,8 @@ export const REGISTRY: Record<ModelName, RegistryEntry> = {
     createSchema: teamRowSchema,
     updateSchema: toUpdateSchema(teamRowSchema),
     identityFields: [],
-    authorizationFor: always(attribute("team:manage")),
+    // Deleting takes the team's issues and projects with it (cascade.ts), so it has its own grant.
+    authorizationFor: (kind) => attribute(kind === "delete" ? "team:delete" : "team:manage"),
   },
   WorkflowState: {
     model: WorkflowStateModel,

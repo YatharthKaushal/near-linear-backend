@@ -5,13 +5,17 @@ import { ATTRIBUTE_CATALOGUE, SYSTEM_PROJECT_ROLES, SYSTEM_ROLE_ATTRIBUTES, type
 import { RoleAssignmentModel } from "./roleAssignmentModel";
 import { RoleModel } from "./roleModel";
 
-/** Idempotent — upserts each catalogue attribute by its unique `key`. Safe to call on every request. */
+/**
+ * Idempotent: upserts each catalogue attribute by its unique `key`, and keeps an existing one's name,
+ * description and scope in step with the catalogue (so wording changes reach the role editor).
+ * Safe to call on every request.
+ */
 export async function seedAttributeCatalogue(): Promise<void> {
   await Promise.all(
-    ATTRIBUTE_CATALOGUE.map((attr) =>
+    ATTRIBUTE_CATALOGUE.map(({ key, name, description, scope }) =>
       AttributeModel.updateOne(
-        { key: attr.key },
-        { $setOnInsert: { ...attr, system: true } },
+        { key },
+        { $set: { name, description, scope }, $setOnInsert: { key, system: true } },
         { upsert: true },
       ),
     ),

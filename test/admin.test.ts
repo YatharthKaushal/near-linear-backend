@@ -605,4 +605,35 @@ describe("admin module (Phase 11)", () => {
       await RoleAssignmentModel.deleteMany({ userId: disposableAdminId });
     });
   });
+
+  describe("deactivate and reactivate (POST /admin/members/:id/deactivate|reactivate)", () => {
+    it("turns access off without deleting anything, ends sessions, and reactivation restores it", async () => {
+      const userId = randomUUID();
+      createdUserIds.push(userId);
+      await UserModel.create({ id: userId, workspaceId: WORKSPACE_ID, email: `${userId}@example.test`, name: "Deactivated Person", displayName: "Deactivated Person", initials: "DP", avatarColor: "#000000", role: "member" });
+      await WorkspaceMembershipModel.create({ userId, workspaceId: WORKSPACE_ID, status: "active" });
+      await assignSystemRole(userId, WORKSPACE_ID, "member");
+      const oldCookie = `access_token=${(await createSession(userId, WORKSPACE_ID, { userAgent: "vitest" })).accessToken}`;
+
+      const off = await request(app).post(`/admin/members/${userId}/deactivate`).set("Cookie", adminCookie);
+      expect(off.status).toBe(200);
+      expect((await request(app).get("/api/sync/bootstrap").set("Cookie", oldCookie)).status).toBe(401);
+
+      const newCookie = `access_token=${(await createSession(userId, WORKSPACE_ID, { userAgent: "vitest" })).accessToken}`;
+      expect((await request(app).get("/auth/me").set("Cookie", newCookie)).body.data.membershipStatus).toBe("removed");
+      expect((await request(app).get("/api/sync/bootstrap").set("Cookie", newCookie)).status).toBe(403);
+      expect(await UserModel.findOne({ id: userId, workspaceId: WORKSPACE_ID }).lean()).not.toBeNull();
+
+      const on = await request(app).post(`/admin/members/${userId}/reactivate`).set("Cookie", adminCookie);
+      expect(on.status).toBe(200);
+      expect((await request(app).get("/api/sync/bootstrap").set("Cookie", newCookie)).status).toBe(200);
+      expect((await getEffectiveAttributes(userId, WORKSPACE_ID)).map((a) => a.key)).toContain("issue:create");
+    });
+
+    it("refuses deactivating yourself, and anyone without admin:users:manage", async () => {
+      expect((await request(app).post(`/admin/members/${ADMIN_USER_ID}/deactivate`).set("Cookie", adminCookie)).status).toBe(403);
+      expect((await request(app).post(`/admin/members/${ADMIN_USER_ID}/deactivate`).set("Cookie", memberCookie)).status).toBe(403);
+    });
+  });
+
 });

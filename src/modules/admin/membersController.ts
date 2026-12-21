@@ -1,7 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
 import { assignSystemRole } from "../../core/authz";
-import { NotFoundError } from "../../core/errors";
+import { BadRequestError, ForbiddenError, NotFoundError } from "../../core/errors";
 import { ok } from "../../core/response";
+import { revokeAllSessions } from "../auth/service";
 import { UserModel } from "../users";
 import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
 import { pendingMembersQuerySchema, userIdParamSchema } from "./validators";
@@ -80,6 +81,84 @@ export async function postRejectMember(req: Request, res: Response, next: NextFu
     await membership.save();
 
     ok(res, { userId, status: "rejected" });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /admin/members/:id/deactivate: turns someone's access off without deleting anything. Their
+ * membership becomes `removed`, which the membership gate refuses everywhere (the app's data, the
+ * live stream, MCP), and every session they hold ends now. Their account, roles, project places and
+ * work stay as they are, so reactivating restores exactly what they had. You cannot deactivate
+ * yourself, or the last active admin.
+ */
+export async function postDeactivateMember(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const actor = req.actor!;
+    const { id: userId } = userIdParamSchema.parse(req.params);
+    if (userId === actor.userId) throw new ForbiddenError("You cannot deactivate yourself. Ask another admin to do it.");
+
+    const user = await UserModel.findOne({ id: userId, workspaceId: actor.workspaceId }).lean<{ role?: string } | null>();
+    if (!user) throw new NotFoundError("No such member in this workspace");
+    const membership = await WorkspaceMembershipModel.findOne({ userId, workspaceId: actor.workspaceId });
+
+    if (user.role === "admin") {
+      const admins = await UserModel.find({ workspaceId: actor.workspaceId, role: "admin" }).select("id").lean<{ id: string }[]>();
+      const activeAdminIds = new Set(
+        (
+          await WorkspaceMembershipModel.find({
+            workspaceId: actor.workspaceId,
+            userId: { $in: admins.map((a) => a.id) },
+            status: "active",
+          }).lean<{ userId: string }[]>()
+        ).map((m) => m.userId),
+      );
+      // A missing membership row counts as active (membershipGate.ts), so count those admins too.
+      const withRow = new Set(
+        (await WorkspaceMembershipModel.find({ workspaceId: actor.workspaceId, userId: { $in: admins.map((a) => a.id) } }).lean<{ userId: string }[]>()).map((m) => m.userId),
+      );
+      for (const a of admins) if (!withRow.has(a.id)) activeAdminIds.add(a.id);
+      activeAdminIds.delete(userId);
+      if (activeAdminIds.size === 0) throw new BadRequestError("This is the only active admin. Make someone else an admin first.");
+    }
+
+    if (membership) {
+      membership.status = "removed";
+      await membership.save();
+    } else {
+      await WorkspaceMembershipModel.create({ userId, workspaceId: actor.workspaceId, status: "removed" });
+    }
+    await revokeAllSessions(userId, "deactivated");
+    ok(res, { userId, status: "removed" });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** POST /admin/members/:id/reactivate: gives a deactivated (or rejected) person their access back. */
+export async function postReactivateMember(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const actor = req.actor!;
+    const { id: userId } = userIdParamSchema.parse(req.params);
+    const user = await UserModel.findOne({ id: userId, workspaceId: actor.workspaceId }).lean<{ role?: string } | null>();
+    if (!user) throw new NotFoundError("No such member in this workspace");
+
+    const membership = await WorkspaceMembershipModel.findOne({ userId, workspaceId: actor.workspaceId });
+    if (membership?.status === "active") {
+      ok(res, { userId, status: "active" });
+      return;
+    }
+    if (membership) {
+      membership.status = "active";
+      await membership.save();
+    } else {
+      await WorkspaceMembershipModel.create({ userId, workspaceId: actor.workspaceId, status: "active" });
+    }
+    // A rejected sign-up never had a role; give them the one on their account (member by default).
+    const role = user.role === "admin" || user.role === "guest" ? user.role : "member";
+    await assignSystemRole(userId, actor.workspaceId, role);
+    ok(res, { userId, status: "active", role });
   } catch (err) {
     next(err);
   }

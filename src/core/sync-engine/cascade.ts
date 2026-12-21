@@ -1,13 +1,17 @@
 import { AuthCredentialModel, revokeAllSessions } from "../../modules/auth";
 import { ActivityModel } from "../../modules/activities";
 import { CommentModel } from "../../modules/comments";
+import { CycleModel } from "../../modules/cycles";
 import { FavoriteModel } from "../../modules/favorites";
 import { InitiativeModel } from "../../modules/initiatives";
+import { IntegrationRuleModel } from "../../modules/integrations/ruleModel";
 import { IssueModel } from "../../modules/issues";
+import { LabelModel } from "../../modules/labels";
 import { MilestoneModel } from "../../modules/milestones";
 import { NotificationModel } from "../../modules/notifications";
 import { ProjectModel, ProjectUpdateModel } from "../../modules/projects";
 import { TeamModel } from "../../modules/teams";
+import { WorkflowStateModel, WorkflowTransitionRuleModel } from "../../modules/workflow-states";
 import { WorkspaceMembershipModel } from "../../modules/workspaces";
 import { AttributeAssignmentModel, RoleAssignmentModel } from "../authz";
 import { recordAction } from "./recordAction";
@@ -80,8 +84,7 @@ async function cascadePullFromArray(
  * is gone (docs/IMPLEMENTATION_PLAN.md Phase 15, task 1), scoped to relations actually reachable
  * through the app today (grep-audited every `enqueue("delete", ...)` call site in the frontend).
  * Models with no dependents (ProjectUpdate, Activity, Notification, Favorite, Invite, Initiative as
- * a *target*, WorkflowState/Team — both currently unreachable from any real UI delete path) fall
- * through the default.
+ * a *target*, WorkflowState, which no real UI delete path reaches) fall through the default.
  */
 export async function cascadeDelete(modelName: ModelName, id: string, workspaceId: string): Promise<void> {
   const scope = { workspaceId };
@@ -115,6 +118,44 @@ export async function cascadeDelete(modelName: ModelName, id: string, workspaceI
       await cascadeDeleteRows(workspaceId, NotificationModel, "Notification", { issueId: id }, scope);
       await cascadeDeleteRows(workspaceId, FavoriteModel, "Favorite", { entityType: "issue", entityId: id }, scope);
       await cascadeClearField(workspaceId, IssueModel, "Issue", "parentId", id, scope);
+      return;
+    }
+    /**
+     * Deleting a team deletes its work: every issue in the team, and every project that belongs to
+     * this team alone, each through its own cascade. A project shared with other teams stays with
+     * them, minus this team. Its statuses, cycles, team labels, transition and chat routing rules and
+     * team-scoped grants go with it. It takes the workspace-wide `team:delete` grant (registry.ts),
+     * not team:manage, because it removes this much work.
+     */
+    case "Team": {
+      const issues = await IssueModel.find({ ...scope, teamId: id }).lean<(Row & Record<string, unknown>)[]>();
+      for (const issue of issues) {
+        await IssueModel.deleteOne({ ...scope, id: issue.id });
+        await cascadeDelete("Issue", issue.id, workspaceId);
+        await recordAction(workspaceId, "Issue", issue.id, "D", undefined, { existing: issue });
+      }
+      const projects = await ProjectModel.find({ ...scope, teamIds: id }).lean<(Row & { teamIds?: string[] } & Record<string, unknown>)[]>();
+      for (const project of projects) {
+        if ((project.teamIds ?? []).some((teamId) => teamId !== id)) continue; // shared: unlinked below
+        await ProjectModel.deleteOne({ ...scope, id: project.id });
+        await cascadeDelete("Project", project.id, workspaceId);
+        await recordAction(workspaceId, "Project", project.id, "D", undefined, { existing: project });
+      }
+      await cascadePullFromArray(workspaceId, ProjectModel, "Project", "teamIds", id, scope);
+      const labels = await LabelModel.find({ ...scope, teamId: id }).select("id").lean<Row[]>();
+      for (const label of labels) {
+        await LabelModel.deleteOne({ ...scope, id: label.id });
+        await cascadeDelete("Label", label.id, workspaceId);
+        await recordAction(workspaceId, "Label", label.id, "D", undefined);
+      }
+      await cascadeDeleteRows(workspaceId, CycleModel, "Cycle", { teamId: id }, scope);
+      await cascadeDeleteRows(workspaceId, WorkflowStateModel, "WorkflowState", { teamId: id }, scope);
+      await cascadeDeleteRows(workspaceId, FavoriteModel, "Favorite", { entityType: "team", entityId: id }, scope);
+      // Server-internal rows: nothing to sync, but they must not point at a team that no longer exists.
+      await WorkflowTransitionRuleModel.deleteMany({ workspaceId, teamId: id });
+      await IntegrationRuleModel.deleteMany({ workspaceId, teamId: id });
+      await RoleAssignmentModel.deleteMany({ workspaceId, scopeTeamId: id });
+      await AttributeAssignmentModel.deleteMany({ workspaceId, scopeTeamId: id });
       return;
     }
     case "User": {

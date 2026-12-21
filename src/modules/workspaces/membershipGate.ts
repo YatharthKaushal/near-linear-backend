@@ -10,21 +10,20 @@ import { WorkspaceMembershipModel } from "./membershipModel";
  * turned on) has no `WorkspaceMembership` row at all, and none of that is meant to suddenly lose
  * access. Only a row that explicitly says "not active" blocks anything.
  */
+/** Why this person may not use the workspace's data right now, or `undefined` when they may. */
+export async function membershipRefusal(userId: string, workspaceId: string): Promise<string | undefined> {
+  const membership = await WorkspaceMembershipModel.findOne({ userId, workspaceId }).lean<{ status: string } | null>();
+  if (!membership || membership.status === "active") return undefined;
+  return membership.status === "pending"
+    ? "Your membership in this workspace is awaiting admin approval."
+    : "You no longer have access to this workspace.";
+}
+
 export async function requireActiveMembership(req: Request, _res: Response, next: NextFunction): Promise<void> {
   try {
     const actor = req.actor!; // requireAuth guarantees this
-    const membership = await WorkspaceMembershipModel.findOne({
-      userId: actor.userId,
-      workspaceId: actor.workspaceId,
-    }).lean<{ status: string } | null>();
-
-    if (membership && membership.status !== "active") {
-      throw new ForbiddenError(
-        membership.status === "pending"
-          ? "Your membership in this workspace is awaiting admin approval."
-          : "You no longer have access to this workspace.",
-      );
-    }
+    const refusal = await membershipRefusal(actor.userId, actor.workspaceId);
+    if (refusal !== undefined) throw new ForbiddenError(refusal);
     next();
   } catch (err) {
     next(err);

@@ -167,9 +167,14 @@ async function applyOneTransaction(
 
     const createPlacement = await placementOf(actor.workspaceId, modelName, { ...data, id: tx.modelId });
     const createProjectId = createPlacement?.projectId;
-    // A new Project is not visible to anyone yet (its creator becomes manager only afterwards), so
-    // the destination check cannot apply to it; everything else must land somewhere the actor sees.
-    if (modelName !== "Project" && !canSeePlacement(access, createPlacement)) {
+    // A new Project is not visible to anyone yet (its creator becomes manager only afterwards), and
+    // a new Team is not among the teams the actor was resolved to see (it did not exist). Someone
+    // allowed to create teams may create one they are on (the app always adds its creator), so the
+    // destination check cannot apply to those two; everything else must land somewhere the actor sees.
+    const memberIds = data.memberIds;
+    const creatingOwnTeam =
+      modelName === "Team" && (memberIds === undefined || (Array.isArray(memberIds) && memberIds.includes(actor.userId)));
+    if (modelName !== "Project" && !creatingOwnTeam && !canSeePlacement(access, createPlacement)) {
       throw new TransactionRejected(`Not authorized to create ${modelName}`);
     }
     const authorized = checkAuthorized({
@@ -197,6 +202,11 @@ async function applyOneTransaction(
 
     await entry.hooks?.afterApply?.({ actor, kind: "create", modelId: tx.modelId, data, existing: null });
     if (modelName === "Project") await makeCreatorProjectManager(actor, tx.modelId, access);
+    // The team's statuses are created later in the same batch: they must see the new team.
+    if (modelName === "Team" && access.enforced && !access.seeAll) {
+      access.memberTeamIds.add(tx.modelId);
+      access.visibleTeamIds.add(tx.modelId);
+    }
     return recordAction(actor.workspaceId, modelName, tx.modelId, "I", { ...data, id: tx.modelId } as Record<string, unknown> & { id: string });
   }
 

@@ -3,6 +3,7 @@ import { getAccessContext, type AccessContext } from "../authz/access";
 import { logger } from "../logger";
 import { SyncActionModel, WorkspaceCounterModel } from "./models";
 import { canSeePlacement, fromStored, placementOf, type StoredPlacement } from "./accessScope";
+import { membershipRefusal } from "../../modules/workspaces/membershipGate";
 import { REGISTRY } from "./registry";
 import { toWireShape } from "./schemaHelpers";
 import { MODEL_NAMES, SCHEMA_VERSION, type ModelName } from "./wireTypes";
@@ -161,6 +162,20 @@ export async function eventsHandler(req: Request, res: Response): Promise<void> 
 
   let accessChangeSent = false;
   const accessTimer = setInterval(() => {
+    // Deactivated since this stream opened: end it (the client bootstraps again, which the
+    // membership gate refuses with a clear message).
+    membershipRefusal(actor.userId, actor.workspaceId)
+      .then((refusal) => {
+        if (refusal !== undefined && !accessChangeSent) {
+          accessChangeSent = true;
+          queue = queue.then(() => {
+            writeEvent("access_changed", { fingerprint: "removed" });
+            if (isOpen()) res.end();
+            cleanup();
+          });
+        }
+      })
+      .catch(() => undefined);
     getAccessContext(actor.userId, actor.workspaceId)
       .then((current) => {
         if (accessChangeSent || current.fingerprint === access.fingerprint) return;
