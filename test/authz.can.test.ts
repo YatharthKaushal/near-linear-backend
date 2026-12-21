@@ -141,7 +141,7 @@ describe("authz: can() / getEffectiveAttributes()", () => {
 
   it("ensureSystemRolesForWorkspace seeds admin/member/guest and never clobbers a later edit", async () => {
     await ensureSystemRolesForWorkspace(WORKSPACE_ID);
-    const roles = await RoleModel.find({ workspaceId: WORKSPACE_ID, isSystem: true }).lean();
+    const roles = await RoleModel.find({ workspaceId: WORKSPACE_ID, isSystem: true, kind: { $ne: "project" } }).lean();
     expect(roles.map((r) => r.name).sort()).toEqual(["admin", "guest", "member"]);
 
     const memberRole = roles.find((r) => r.name === "member")!;

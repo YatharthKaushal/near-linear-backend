@@ -1,6 +1,7 @@
 import { UserModel } from "../../modules/users";
+import { WorkspaceModel } from "../../modules/workspaces";
 import { AttributeModel } from "./attributeModel";
-import { ATTRIBUTE_CATALOGUE, SYSTEM_ROLE_ATTRIBUTES, type SystemRoleName } from "./catalogue";
+import { ATTRIBUTE_CATALOGUE, SYSTEM_PROJECT_ROLES, SYSTEM_ROLE_ATTRIBUTES, type SystemRoleName } from "./catalogue";
 import { RoleAssignmentModel } from "./roleAssignmentModel";
 import { RoleModel } from "./roleModel";
 
@@ -38,11 +39,46 @@ export async function ensureSystemRolesForWorkspace(workspaceId: string): Promis
         .filter((id) => id !== undefined);
       return RoleModel.updateOne(
         { workspaceId, name: roleName, isSystem: true },
-        { $setOnInsert: { attributeIds, description: `System ${roleName} role` } },
+        { $setOnInsert: { attributeIds, description: `System ${roleName} role`, kind: "workspace" } },
         { upsert: true },
       );
     }),
   );
+
+  // Phase 19: the built-in project roles, plus reconciliation of roles that already existed before
+  // the attributes they now need were added to the catalogue. Both only ever ADD: an admin's
+  // customization (removing an attribute from a role) is never undone except for the admin role,
+  // which by definition holds the whole catalogue.
+  await Promise.all([
+    ...SYSTEM_PROJECT_ROLES.map((role) =>
+      RoleModel.updateOne(
+        { workspaceId, name: role.name, isSystem: true },
+        {
+          $setOnInsert: {
+            description: role.description,
+            kind: "project",
+            attributeIds: role.attributes.map((key) => idByKey.get(key)).filter((id) => id !== undefined),
+          },
+        },
+        { upsert: true },
+      ),
+    ),
+    RoleModel.updateOne(
+      { workspaceId, name: "admin", isSystem: true },
+      { $addToSet: { attributeIds: { $each: ATTRIBUTE_CATALOGUE.map((a) => idByKey.get(a.key)).filter((id) => id !== undefined) } } },
+    ),
+  ]);
+}
+
+/**
+ * Runs `ensureSystemRolesForWorkspace` for every workspace. Called once at server start so that
+ * existing admins receive attributes added to the catalogue later (e.g. `workspace:see_all`)
+ * immediately, instead of at their next login - without it, turning on project-level access would
+ * hide everything from an admin until something re-ran the per-workspace ensure.
+ */
+export async function reconcileAllWorkspaceRoles(): Promise<void> {
+  const workspaces = await WorkspaceModel.find().select("id").lean<{ id: string }[]>();
+  for (const { id } of workspaces) await ensureSystemRolesForWorkspace(id);
 }
 
 /**
@@ -58,7 +94,7 @@ export async function assignSystemRole(
 ): Promise<void> {
   await ensureSystemRolesForWorkspace(workspaceId);
 
-  const systemRoles = await RoleModel.find({ workspaceId, isSystem: true }).lean();
+  const systemRoles = await RoleModel.find({ workspaceId, isSystem: true, kind: { $ne: "project" } }).lean();
   const target = systemRoles.find((r) => r.name === roleName);
   if (!target) {
     throw new Error(`System role "${roleName}" not found for workspace ${workspaceId}`);

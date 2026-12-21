@@ -43,10 +43,12 @@ export interface AuthzCheckParams {
   /** Existing row for update/delete/archive/unarchive; the row being created for create; null only when genuinely absent (never for create). */
   resource: Record<string, unknown> | null;
   effectiveAttributes: EffectiveAttribute[];
+  /** The project the row sits in, when that is not simply `resource.projectId` (Project itself, Comment). */
+  projectId?: string;
 }
 
 export function checkAuthorized(params: AuthzCheckParams): boolean {
-  const { requirement, kind, actorUserId, modelId, resource, effectiveAttributes } = params;
+  const { requirement, kind, actorUserId, modelId, resource, effectiveAttributes, projectId } = params;
 
   const ownerCheck = (field: string): boolean => {
     if (kind === "create") {
@@ -65,7 +67,7 @@ export function checkAuthorized(params: AuthzCheckParams): boolean {
   const context: CanContext = {
     resource: resource ?? undefined,
     teamId: typeof resource?.teamId === "string" ? (resource.teamId as string) : undefined,
-    projectId: typeof resource?.projectId === "string" ? (resource.projectId as string) : undefined,
+    projectId: projectId ?? (typeof resource?.projectId === "string" ? (resource.projectId as string) : undefined),
   };
   const attributeOk = requirement.keys.some((key) => can(actorUserId, effectiveAttributes, key, context));
 

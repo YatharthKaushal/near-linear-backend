@@ -1,5 +1,7 @@
 import { McpServiceActor } from "../authz/serviceActor";
-import { ATTRIBUTE_CATALOGUE, getEffectiveAttributes } from "../authz";
+import { ATTRIBUTE_CATALOGUE, PROJECT_MANAGER_ROLE, RoleAssignmentModel, RoleModel, getEffectiveAttributes } from "../authz";
+import { fullAccess, getAccessContext, type AccessContext } from "../authz/access";
+import { canSeePlacement, placementOf } from "./accessScope";
 import { logger } from "../logger";
 import { checkAuthorized } from "./authorization";
 import { cascadeDelete } from "./cascade";
@@ -33,13 +35,17 @@ export async function applyTransactionBatch(
     ? ATTRIBUTE_CATALOGUE.map(({ key }) => ({ key }))
     : await getEffectiveAttributes(actor.userId, actor.workspaceId);
   const ordered = [...transactions].sort((a, b) => a.batchIndex - b.batchIndex);
+  // Phase 19: the read scope the actor writes under, resolved once per batch. A batch is applied in
+  // order, so a project created earlier in it is not "visible" yet to a later transaction - which is
+  // why the creator-becomes-manager grant below also extends this context.
+  const access = actor instanceof McpServiceActor ? fullAccess() : await getAccessContext(actor.userId, actor.workspaceId);
 
   const rejected: Record<string, string> = {};
   let lastSyncId = 0;
 
   for (const tx of ordered) {
     const outcome = await runTransactionSafely(
-      () => applyOneTransaction(actor, effectiveAttributes, tx),
+      () => applyOneTransaction(actor, effectiveAttributes, tx, access),
       (err) => logger.error({ err, transactionId: tx.id, modelName: tx.modelName }, "Unexpected error applying transaction"),
     );
 
@@ -104,10 +110,42 @@ function toMongoUpdateOp(changes: Record<string, unknown>): Record<string, unkno
   return op;
 }
 
+/**
+ * Phase 19 write rules. Returns the attributes that count for a row sitting in `projectId`: once
+ * project access is enforced, a non-admin's workspace-wide grants do not apply inside a project -
+ * they act there through their project role only.
+ */
+function attributesFor(
+  access: AccessContext,
+  effective: Awaited<ReturnType<typeof getEffectiveAttributes>>,
+  projectId: string | undefined,
+): Awaited<ReturnType<typeof getEffectiveAttributes>> {
+  if (!access.enforced || access.seeAll || projectId === undefined) return effective;
+  return effective.filter((a) => a.scopeProjectId !== undefined);
+}
+
+/** Makes the creator of a project (when not an admin) its manager, so they can see and run it. */
+async function makeCreatorProjectManager(actor: ActorContext, projectId: string, access: AccessContext): Promise<void> {
+  if (!access.enforced || access.seeAll) return;
+  const role = await RoleModel.findOne({ workspaceId: actor.workspaceId, name: PROJECT_MANAGER_ROLE, isSystem: true })
+    .select("_id")
+    .lean<{ _id: unknown } | null>();
+  if (!role) return;
+  await RoleAssignmentModel.create({
+    userId: actor.userId,
+    roleId: role._id,
+    workspaceId: actor.workspaceId,
+    scopeProjectId: projectId,
+    assignedBy: actor.userId,
+  });
+  access.projectIds.add(projectId);
+}
+
 async function applyOneTransaction(
   actor: ActorContext,
   effectiveAttributes: Awaited<ReturnType<typeof getEffectiveAttributes>>,
   tx: TransactionData,
+  access: AccessContext,
 ): Promise<number> {
   if (!MODEL_NAMES.includes(tx.modelName as ModelName)) {
     throw new TransactionRejected(`Unknown model "${tx.modelName}"`);
@@ -127,13 +165,21 @@ async function applyOneTransaction(
     const data: Record<string, unknown> = { ...(parsed.data as Record<string, unknown>) };
     for (const field of entry.identityFields) data[field] = actor.userId;
 
+    const createPlacement = await placementOf(actor.workspaceId, modelName, { ...data, id: tx.modelId });
+    const createProjectId = createPlacement?.projectId;
+    // A new Project is not visible to anyone yet (its creator becomes manager only afterwards), so
+    // the destination check cannot apply to it; everything else must land somewhere the actor sees.
+    if (modelName !== "Project" && !canSeePlacement(access, createPlacement)) {
+      throw new TransactionRejected(`Not authorized to create ${modelName}`);
+    }
     const authorized = checkAuthorized({
       requirement: entry.authorizationFor("create"),
       kind: "create",
       actorUserId: actor.userId,
       modelId: tx.modelId,
       resource: data,
-      effectiveAttributes,
+      effectiveAttributes: modelName === "Project" ? effectiveAttributes : attributesFor(access, effectiveAttributes, createProjectId),
+      projectId: createProjectId,
     });
     if (!authorized) throw new TransactionRejected(`Not authorized to create ${modelName}`);
 
@@ -150,6 +196,7 @@ async function applyOneTransaction(
     );
 
     await entry.hooks?.afterApply?.({ actor, kind: "create", modelId: tx.modelId, data, existing: null });
+    if (modelName === "Project") await makeCreatorProjectManager(actor, tx.modelId, access);
     return recordAction(actor.workspaceId, modelName, tx.modelId, "I", { ...data, id: tx.modelId } as Record<string, unknown> & { id: string });
   }
 
@@ -158,6 +205,10 @@ async function applyOneTransaction(
       .findOne({ workspaceId: actor.workspaceId, id: tx.modelId })
       .lean<Record<string, unknown> | null>();
     if (!existing) throw new TransactionRejected(`Unknown ${modelName} id "${tx.modelId}" for delete`);
+    const deletePlacement = await placementOf(actor.workspaceId, modelName, existing);
+    if (!canSeePlacement(access, deletePlacement)) {
+      throw new TransactionRejected(`Unknown ${modelName} id "${tx.modelId}" for delete`);
+    }
 
     const authorized = checkAuthorized({
       requirement: entry.authorizationFor("delete"),
@@ -165,7 +216,8 @@ async function applyOneTransaction(
       actorUserId: actor.userId,
       modelId: tx.modelId,
       resource: existing,
-      effectiveAttributes,
+      effectiveAttributes: attributesFor(access, effectiveAttributes, deletePlacement?.projectId),
+      projectId: deletePlacement?.projectId,
     });
     if (!authorized) throw new TransactionRejected(`Not authorized to delete ${modelName}`);
 
@@ -177,7 +229,7 @@ async function applyOneTransaction(
     await cascadeDelete(modelName, tx.modelId, actor.workspaceId);
     await entry.hooks?.afterApply?.({ actor, kind: "delete", modelId: tx.modelId, data: {}, existing });
 
-    return recordAction(actor.workspaceId, modelName, tx.modelId, "D", undefined);
+    return recordAction(actor.workspaceId, modelName, tx.modelId, "D", undefined, { existing });
   }
 
   // update / archive / unarchive
@@ -188,13 +240,19 @@ async function applyOneTransaction(
     throw new TransactionRejected(`Unknown ${modelName} id "${tx.modelId}" for ${kind}`);
   }
 
+  const existingPlacement = await placementOf(actor.workspaceId, modelName, existing);
+  if (!canSeePlacement(access, existingPlacement)) {
+    throw new TransactionRejected(`Unknown ${modelName} id "${tx.modelId}" for ${kind}`);
+  }
+
   const authorized = checkAuthorized({
     requirement: entry.authorizationFor(kind),
     kind,
     actorUserId: actor.userId,
     modelId: tx.modelId,
     resource: existing,
-    effectiveAttributes,
+    effectiveAttributes: attributesFor(access, effectiveAttributes, existingPlacement?.projectId),
+    projectId: existingPlacement?.projectId,
   });
   if (!authorized) throw new TransactionRejected(`Not authorized to ${kind} ${modelName}`);
 
@@ -216,6 +274,27 @@ async function applyOneTransaction(
     actionType = "U";
   }
 
+  // A move (an issue to another project or team) must land somewhere the actor can see, and be
+  // something they may do there.
+  if (kind === "update") {
+    const destination = await placementOf(actor.workspaceId, modelName, { ...existing, ...changes });
+    if (!canSeePlacement(access, destination)) {
+      throw new TransactionRejected(`Not authorized to ${kind} ${modelName}`);
+    }
+    if (destination?.projectId !== existingPlacement?.projectId && destination?.projectId !== undefined) {
+      const destinationOk = checkAuthorized({
+        requirement: entry.authorizationFor(kind),
+        kind,
+        actorUserId: actor.userId,
+        modelId: tx.modelId,
+        resource: { ...existing, ...changes },
+        effectiveAttributes: attributesFor(access, effectiveAttributes, destination.projectId),
+        projectId: destination.projectId,
+      });
+      if (!destinationOk) throw new TransactionRejected(`Not authorized to ${kind} ${modelName}`);
+    }
+  }
+
   await entry.hooks?.beforeApply?.({ actor, kind, modelId: tx.modelId, data: changes, existing });
 
   const updateOp = toMongoUpdateOp(changes);
@@ -227,8 +306,12 @@ async function applyOneTransaction(
 
   await entry.hooks?.afterApply?.({ actor, kind, modelId: tx.modelId, data: changes, existing });
 
-  return recordAction(actor.workspaceId, modelName, tx.modelId, actionType, {
-    ...changes,
-    id: tx.modelId,
-  } as Record<string, unknown> & { id: string });
+  return recordAction(
+    actor.workspaceId,
+    modelName,
+    tx.modelId,
+    actionType,
+    { ...changes, id: tx.modelId } as Record<string, unknown> & { id: string },
+    { existing },
+  );
 }

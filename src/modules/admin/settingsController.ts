@@ -9,8 +9,12 @@ export async function getAdminSettings(req: Request, res: Response, next: NextFu
     const actor = req.actor!;
     const settings = await WorkspaceSettingsModel.findOne({ workspaceId: actor.workspaceId }).lean<{
       signupApprovalRequired: boolean;
+      projectAccessEnforced?: boolean;
     } | null>();
-    ok(res, { signupApprovalRequired: settings?.signupApprovalRequired ?? false });
+    ok(res, {
+      signupApprovalRequired: settings?.signupApprovalRequired ?? false,
+      projectAccessEnforced: settings?.projectAccessEnforced ?? false,
+    });
   } catch (err) {
     next(err);
   }

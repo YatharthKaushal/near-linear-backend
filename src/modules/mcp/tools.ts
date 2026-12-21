@@ -14,6 +14,8 @@
  *     `name-slug-<12hex>` when the client omits one, so this just omits it.
  */
 
+import { fullAccess, getAccessContext, type AccessContext } from "../../core/authz/access";
+import { canSeePlacement, placementOf, readFilterFor } from "../../core/sync-engine/accessScope";
 import { McpServiceActor } from "../../core/authz/serviceActor";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -58,6 +60,32 @@ import {
 export interface ToolContext {
   actor: { id: string; displayName: string };
   workspaceId: string;
+  /** Resolved on first use by `accessOf` (Phase 19 read scope); never set by callers. */
+  access?: AccessContext;
+}
+
+/**
+ * The read scope this tool call runs under: the service identity reads everything; a person (a
+ * personal key or an OAuth grant) reads exactly what they can read in the app, so an agent acting
+ * for a member can't be used to read projects the member has no access to.
+ */
+async function accessOf(ctx: ToolContext): Promise<AccessContext> {
+  ctx.access ??= ctx.actor instanceof McpServiceActor ? fullAccess() : await getAccessContext(ctx.actor.id, ctx.workspaceId);
+  return ctx.access;
+}
+
+/** A Mongo filter that restricts an Issue query to what the caller may read ({} for everyone-sees-all). */
+async function issueScope(ctx: ToolContext): Promise<Record<string, unknown>> {
+  const filter = await readFilterFor(ctx.workspaceId, "Issue", await accessOf(ctx));
+  return filter === null || filter === false ? {} : filter;
+}
+
+/** Looks an issue up by identifier, treating one the caller can't read as if it did not exist. */
+async function findVisibleIssue(ctx: ToolContext, identifier: string): Promise<IssueDoc | null> {
+  const issue = await findByIdentifier(ctx.workspaceId, identifier).lean<IssueDoc | null>();
+  if (!issue) return null;
+  const placement = await placementOf(ctx.workspaceId, "Issue", issue as unknown as Record<string, unknown>);
+  return canSeePlacement(await accessOf(ctx), placement) ? issue : null;
 }
 
 function mutationActor({ actor, workspaceId }: ToolContext) {
@@ -156,12 +184,14 @@ const listTeamsTool = defineTool({
   name: "list_teams",
   inputSchema: {},
   async run(_args, ctx) {
-    const teams = await TeamModel.find({ workspaceId: ctx.workspaceId })
-      .sort({ sortOrder: 1 })
-      .lean<{ id: string; key: string; name: string }[]>();
+    const access = await accessOf(ctx);
+    const scope = await issueScope(ctx);
+    const teams = (
+      await TeamModel.find({ workspaceId: ctx.workspaceId }).sort({ sortOrder: 1 }).lean<{ id: string; key: string; name: string }[]>()
+    ).filter((team) => access.seeAll || access.visibleTeamIds.has(team.id));
     const lines = await Promise.all(
       teams.map(async (team) => {
-        const count = await IssueModel.countDocuments({ workspaceId: ctx.workspaceId, teamId: team.id });
+        const count = await IssueModel.countDocuments({ workspaceId: ctx.workspaceId, teamId: team.id, ...scope });
         const states = await statesForTeam(ctx.workspaceId, team.id);
         const stateNames = states.map((s) => s.name).join(", ");
         return `${team.key} · ${team.name} · ${count} issues · states: ${stateNames === "" ? "none" : stateNames}`;
@@ -267,6 +297,8 @@ const listProjectsTool = defineTool({
     let projects = await ProjectModel.find({ workspaceId: ctx.workspaceId })
       .sort({ sortOrder: 1 })
       .lean<{ id: string; name: string; statusCategory: string; health: string; leadId?: string; teamIds: string[] }[]>();
+    const projectAccess = await accessOf(ctx);
+    if (!projectAccess.seeAll) projects = projects.filter((p) => projectAccess.projectIds.has(p.id));
     if (teamId !== undefined) projects = projects.filter((p) => p.teamIds.includes(teamId!));
     if (args.status !== undefined) projects = projects.filter((p) => p.statusCategory === args.status);
 
@@ -322,7 +354,7 @@ const listIssuesTool = defineTool({
     if (args.assignee !== undefined) query.assigneeId = (await resolveUser(ctx.workspaceId, args.assignee)).id;
     if (args.project !== undefined) query.projectId = (await resolveProject(ctx.workspaceId, args.project)).id;
 
-    const all = await IssueModel.find(query).lean<IssueDoc[]>();
+    const all = await IssueModel.find({ ...query, ...(await issueScope(ctx)) }).lean<IssueDoc[]>();
     const limit = args.limit ?? DEFAULT_LIMIT;
     const sorted = all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const lines = await Promise.all(sorted.slice(0, limit).map((issue) => describeIssue(ctx.workspaceId, issue)));
@@ -340,7 +372,7 @@ const getIssueTool = defineTool({
     identifier: z.string().min(1).describe('Issue identifier, e.g. "TRENDZO-37"'),
   },
   async run(args, ctx) {
-    const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
+    const issue = await findVisibleIssue(ctx, args.identifier);
     if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
 
     const labels =
@@ -391,7 +423,7 @@ const searchIssuesTool = defineTool({
     const query: Record<string, unknown> = { workspaceId: ctx.workspaceId, archivedAt: { $exists: false } };
     if (args.team !== undefined) query.teamId = (await resolveTeam(ctx.workspaceId, args.team)).id;
 
-    const issues = await IssueModel.find(query).lean<IssueDoc[]>();
+    const issues = await IssueModel.find({ ...query, ...(await issueScope(ctx)) }).lean<IssueDoc[]>();
     const scored = issues
       .map((issue) => {
         const inTitle = norm(issue.title).includes(needle);
@@ -520,7 +552,7 @@ const updateIssueTool = defineTool({
     estimate: z.union([z.number().int().min(0), z.string()]).optional().describe('Estimate points, or "none" to clear'),
   },
   async run(args, ctx) {
-    const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
+    const issue = await findVisibleIssue(ctx, args.identifier);
     if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
 
     const actor = ctx.actor;
@@ -661,7 +693,7 @@ const addCommentTool = defineTool({
     author: z.string().min(1).optional().describe("Omit. The authenticated account is always the author."),
   },
   async run(args, ctx) {
-    const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
+    const issue = await findVisibleIssue(ctx, args.identifier);
     if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
 
     if (args.author !== undefined) throw new ToolError("Omit author. Comments use your PMS account.");
@@ -942,7 +974,7 @@ const listCommentsTool = defineTool({
     limit: limitField,
   },
   async run(args, ctx) {
-    const issue = await findByIdentifier(ctx.workspaceId, args.identifier).lean<IssueDoc | null>();
+    const issue = await findVisibleIssue(ctx, args.identifier);
     if (!issue) throw new ToolError(`No issue with identifier "${args.identifier}"`);
     const comments = await CommentModel.find({ workspaceId: ctx.workspaceId, issueId: issue.id })
       .sort({ createdAt: 1 })

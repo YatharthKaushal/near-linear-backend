@@ -50,6 +50,11 @@ export const createTransitionRuleSchema = z.object({
 });
 export type CreateTransitionRuleInput = z.infer<typeof createTransitionRuleSchema>;
 
-export const adminSettingsBodySchema = z.object({
-  signupApprovalRequired: z.boolean(),
-});
+export const adminSettingsBodySchema = z
+  .object({
+    signupApprovalRequired: z.boolean().optional(),
+    projectAccessEnforced: z.boolean().optional(),
+  })
+  .refine((v) => v.signupApprovalRequired !== undefined || v.projectAccessEnforced !== undefined, {
+    message: "Provide at least one setting",
+  });

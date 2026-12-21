@@ -57,9 +57,26 @@ async function loadAuthPayload(userId: string, workspaceId: string) {
   // can show/hide UI affordances; the actual scope check happens server-side via can() wherever
   // the action is performed (Phase 6's mutation path, Phase 11's admin routes).
   const permissions = [...new Set(effective.map((a) => a.key))];
+  // Phase 19: workspace-wide keys vs. keys held on one project, so the client can gate UI per project.
+  const workspacePermissions = [
+    ...new Set(effective.filter((a) => a.scopeProjectId === undefined && a.scopeTeamId === undefined).map((a) => a.key)),
+  ];
+  const projectPermissions: Record<string, string[]> = {};
+  for (const a of effective) {
+    if (a.scopeProjectId === undefined) continue;
+    (projectPermissions[a.scopeProjectId] ??= []).push(a.key);
+  }
+  for (const id of Object.keys(projectPermissions)) projectPermissions[id] = [...new Set(projectPermissions[id])];
   // Missing row = "active" — see modules/workspaces/membershipGate.ts's comment (Phase 11, task 3).
   const membershipStatus = membership?.status ?? "active";
-  return { user: toWireShape(userDoc), workspace: toWireShape(workspaceDoc), permissions, membershipStatus };
+  return {
+    user: toWireShape(userDoc),
+    workspace: toWireShape(workspaceDoc),
+    permissions,
+    workspacePermissions,
+    projectPermissions,
+    membershipStatus,
+  };
 }
 
 /** Shared by signup/login: set cookies, respond with §6.3's payload shape (minus `token`). */

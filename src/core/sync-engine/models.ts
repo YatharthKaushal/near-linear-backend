@@ -19,6 +19,13 @@ const syncActionSchema = new Schema(
     modelId: { type: String, required: true },
     action: { type: String, enum: ["I", "U", "A", "D", "V"], required: true },
     data: { type: Schema.Types.Mixed, required: false },
+    /**
+     * Phase 19: where the row sat after this action (`access`) and, for an update that moved it,
+     * where it sat before (`accessPrev`) - see accessScope.ts. Lets the event stream withhold,
+     * remove or reveal a row per subscriber without re-deriving history.
+     */
+    access: { type: Schema.Types.Mixed, required: false },
+    accessPrev: { type: Schema.Types.Mixed, required: false },
     createdAt: { type: String, required: true },
   },
   { versionKey: false },

@@ -10,6 +10,7 @@ import { requestId } from "./core/middleware/requestId";
 import { logger } from "./core/logger";
 import { ok } from "./core/response";
 import { syncRouter } from "./core/sync-engine/routes";
+import { accessRouter } from "./modules/access";
 import { adminRouter } from "./modules/admin";
 import { authRouter } from "./modules/auth";
 import { integrationsAdminRouter, integrationsWebhookRouter } from "./modules/integrations";
@@ -71,6 +72,7 @@ export function createApp(): Express {
   app.use("/api/sync", syncRouter);
   app.use("/workspaces", workspacesRouter);
   app.use("/invites", invitesRouter);
+  app.use("/access", accessRouter);
   app.use("/admin", adminRouter);
   app.use("/admin/integrations", integrationsAdminRouter);
 

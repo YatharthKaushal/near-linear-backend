@@ -15,6 +15,8 @@ const roleSchema = new Schema(
     name: { type: String, required: true },
     description: { type: String, required: false },
     isSystem: { type: Boolean, required: true, default: false },
+    /** "project" roles are only ever assigned with `scopeProjectId` (Phase 19); absent = "workspace". */
+    kind: { type: String, enum: ["workspace", "project"], required: true, default: "workspace" },
     attributeIds: { type: [{ type: Schema.Types.ObjectId, ref: "Attribute" }], required: true },
   },
   { versionKey: false },

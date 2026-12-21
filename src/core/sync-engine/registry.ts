@@ -13,6 +13,7 @@ import { NotificationModel, notificationRowSchema } from "../../modules/notifica
 import {
   ProjectModel,
   ProjectUpdateModel,
+  projectAfterApply,
   projectBeforeApply,
   projectRowSchema,
   projectUpdateRowSchema,
@@ -137,7 +138,7 @@ export const REGISTRY: Record<ModelName, RegistryEntry> = {
     identityFields: [],
     authorizationFor: always(attribute("project:manage")),
     // Phase 9, task 2: generates `slug` on create when the client omits it.
-    hooks: { beforeApply: projectBeforeApply },
+    hooks: { beforeApply: projectBeforeApply, afterApply: projectAfterApply },
   },
   ProjectUpdate: {
     model: ProjectUpdateModel,

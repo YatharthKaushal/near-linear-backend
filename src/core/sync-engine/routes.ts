@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { requireAuth } from "../../modules/auth";
 import { requireActiveMembership } from "../../modules/workspaces/membershipGate";
+import { getAccessContext } from "../authz/access";
+import { ok } from "../response";
 import { bootstrapHandler } from "./bootstrap";
 import { eventsHandler } from "./events";
 import { mutationHandler } from "./mutation";
@@ -24,4 +26,12 @@ syncRouter.post("/mutation", requireAuth, requireActiveMembership, (req, res, ne
 
 syncRouter.get("/events", requireAuth, requireActiveMembership, (req, res, next) => {
   eventsHandler(req, res).catch(next);
+});
+
+/** GET /api/sync/access - the caller's current access fingerprint, compared on a warm start (Phase 19). */
+syncRouter.get("/access", requireAuth, requireActiveMembership, (req, res, next) => {
+  const actor = req.actor!;
+  getAccessContext(actor.userId, actor.workspaceId)
+    .then((access) => ok(res, { fingerprint: access.fingerprint }))
+    .catch(next);
 });

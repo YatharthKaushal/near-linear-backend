@@ -12,6 +12,13 @@ const workspaceSettingsSchema = new Schema(
   {
     workspaceId: { type: String, required: true, unique: true },
     signupApprovalRequired: { type: Boolean, required: true, default: false },
+    /**
+     * Phase 19. false (default, and every workspace that predates it) = everyone reads everything,
+     * exactly as before. true = members only read the projects they hold a project role on and the
+     * teams they belong to. A setting rather than an env var so an admin can flip it from the app
+     * once project people have been assigned.
+     */
+    projectAccessEnforced: { type: Boolean, required: true, default: false },
   },
   { versionKey: false },
 );

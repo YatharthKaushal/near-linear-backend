@@ -1,6 +1,8 @@
 import type { Request, Response } from "express";
 import { logger } from "../logger";
+import { getAccessContext } from "../authz/access";
 import { WorkspaceCounterModel } from "./models";
+import { readFilterFor } from "./accessScope";
 import { REGISTRY } from "./registry";
 import { toWireShape } from "./schemaHelpers";
 import { MODEL_NAMES, SCHEMA_VERSION } from "./wireTypes";
@@ -21,6 +23,9 @@ export async function bootstrapHandler(req: Request, res: Response): Promise<voi
   // its syncId now <= the trailer — which the client would then never ask to replay.
   const counter = await WorkspaceCounterModel.findById(actor.workspaceId).lean();
   const lastSyncId = counter?.lastSyncId ?? 0;
+  // Phase 19: resolved once per bootstrap, before any rows are read, so the fingerprint in the
+  // trailer describes exactly the access these rows were filtered under.
+  const access = await getAccessContext(actor.userId, actor.workspaceId);
 
   res.status(200);
   res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
@@ -29,14 +34,18 @@ export async function bootstrapHandler(req: Request, res: Response): Promise<voi
   try {
     for (const modelName of MODEL_NAMES) {
       const entry = REGISTRY[modelName];
+      const scope = await readFilterFor(actor.workspaceId, modelName, access);
+      if (scope === false) continue;
       const rows = await entry.model
-        .find({ workspaceId: actor.workspaceId })
+        .find({ workspaceId: actor.workspaceId, ...(scope ?? {}) })
         .lean<Record<string, unknown>[]>();
       for (const row of rows) {
         res.write(`${JSON.stringify({ model: modelName, data: toWireShape(row) })}\n`);
       }
     }
-    res.write(`${JSON.stringify({ _trailer: true, lastSyncId, schemaVersion: SCHEMA_VERSION })}\n`);
+    res.write(
+      `${JSON.stringify({ _trailer: true, lastSyncId, schemaVersion: SCHEMA_VERSION, accessFingerprint: access.fingerprint })}\n`,
+    );
   } catch (err) {
     // Headers (and likely some rows) are already flushed — there is no clean way to turn this
     // into an error status at this point. Ending the stream without a trailer is honest: the

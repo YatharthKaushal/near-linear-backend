@@ -8,6 +8,7 @@ import { issuer, metadata, resource, Grant } from "../src/modules/mcp/access";
 import { UserModel } from "../src/modules/users";
 import { WorkspaceMembershipModel } from "../src/modules/workspaces/membershipModel";
 import { WorkspaceModel } from "../src/modules/workspaces/model";
+import { WorkspaceSettingsModel } from "../src/modules/workspaces/settingsModel";
 import { signAccessToken } from "../src/modules/auth/tokens";
 import { SessionModel } from "../src/modules/auth/model";
 import { TeamModel } from "../src/modules/teams";
@@ -161,6 +162,8 @@ describe("MCP personal authentication", () => {
     const { body } = await request(app).post("/auth/mcp/keys").set("Origin", issuer).set("Cookie", cookie).send({ name: "CLI" }).expect(201);
     const rights = vi.spyOn(permissions, "getEffectiveAttributes");
     vi.spyOn(TeamModel, "find").mockReturnValue({ lean: async () => [] } as any);
+    // Phase 19: writes now look up the workspace's project-access setting (absent = not enforced).
+    vi.spyOn(WorkspaceSettingsModel, "findOne").mockReturnValue({ lean: async () => null } as any);
     const teamWrite = vi.spyOn(TeamModel, "updateOne").mockResolvedValue({} as any);
     const stateWrite = vi.spyOn(WorkflowStateModel, "updateOne").mockResolvedValue({} as any);
     vi.spyOn(sync, "recordAction").mockResolvedValue(1);
