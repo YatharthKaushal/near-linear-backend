@@ -1,7 +1,8 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import { authorize, can, getEffectiveAttributes } from "../../core/authz";
-import { ForbiddenError } from "../../core/errors";
+import { getAccessContext } from "../../core/authz/access";
+import { ForbiddenError, NotFoundError } from "../../core/errors";
 import { ok } from "../../core/response";
 import { requireAuth } from "../auth";
 import { requireActiveMembership } from "../workspaces/membershipGate";
@@ -44,8 +45,14 @@ const teamsBody = z.object({ teamIds: z.array(z.string()) });
 accessRouter.put("/members/:userId/teams", authorize("admin:users:manage"), route((req) =>
   setMemberTeams(req.actor!.workspaceId, String(req.params.userId), teamsBody.parse(req.body).teamIds)));
 
-accessRouter.get("/projects/:projectId/people", guardProjectPeople, route((req) =>
-  listProjectPeople(req.actor!.workspaceId, String(req.params.projectId))));
+// Anyone who can see the project can see who is on it; changing that list needs admin or manager.
+accessRouter.get("/projects/:projectId/people", route(async (req) => {
+  const actor = req.actor!;
+  const projectId = String(req.params.projectId);
+  const access = await getAccessContext(actor.userId, actor.workspaceId);
+  if (!access.seeAll && !access.projectIds.has(projectId)) throw new NotFoundError("Project not found");
+  return listProjectPeople(actor.workspaceId, projectId);
+}));
 
 const personBody = z.object({ roleId: z.string().min(1) });
 accessRouter.put("/projects/:projectId/people/:userId", guardProjectPeople, route((req) =>

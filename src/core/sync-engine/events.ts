@@ -72,7 +72,13 @@ export async function eventsHandler(req: Request, res: Response): Promise<void> 
   res.setHeader("X-Accel-Buffering", "no"); // matters behind nginx
   res.flushHeaders();
 
+  // Once the stream has ended (access changed, client gone) nothing may write to it: a write after
+  // end emits an unhandled 'error' on the response and would take the whole process down.
+  let ended = false;
+  const isOpen = (): boolean => !ended && !res.writableEnded && !res.destroyed;
+
   function writeEvent(event: string, data: unknown): void {
+    if (!isOpen()) return;
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
@@ -142,7 +148,8 @@ export async function eventsHandler(req: Request, res: Response): Promise<void> 
   if (staleOnConnect) {
     writeEvent("access_changed", { fingerprint: access.fingerprint });
     changeStream.close().catch(() => undefined);
-    res.end();
+    if (isOpen()) res.end();
+    ended = true;
     return;
   }
   for (const row of replayRows) enqueue(row);
@@ -162,18 +169,20 @@ export async function eventsHandler(req: Request, res: Response): Promise<void> 
         // fetches a fresh bootstrap and reconnects with the new fingerprint.
         queue = queue.then(() => {
           writeEvent("access_changed", { fingerprint: current.fingerprint });
+          if (isOpen()) res.end();
           cleanup();
-          res.end();
         });
       })
       .catch((err: unknown) => logger.error({ err, workspaceId: actor.workspaceId }, "Access re-check failed"));
   }, ACCESS_RECHECK_MS);
 
   const heartbeat = setInterval(() => {
+    if (!isOpen()) return;
     res.write(`: heartbeat ${Date.now()}\n\n`);
   }, HEARTBEAT_MS);
 
   const cleanup = (): void => {
+    ended = true;
     clearInterval(heartbeat);
     clearInterval(accessTimer);
     changeStream.close().catch((err: unknown) => {

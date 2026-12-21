@@ -369,6 +369,24 @@ describe("project-level access (Phase 19)", { timeout: 120_000 }, () => {
       expect(await visible(newcomer.cookie, "Project")).not.toContain(projectId);
     });
 
+    it("lets anyone who can see a project read its people, and hides it from everyone else", async () => {
+      const asViewer = await request(app).get(`/access/projects/${projectId}/people`).set("Cookie", users.viewer.cookie);
+      expect(asViewer.status).toBe(200);
+      expect(asViewer.body.data.length).toBeGreaterThan(0);
+      const asOutsider = await request(app).get(`/access/projects/${projectId}/people`).set("Cookie", users.outsider.cookie);
+      expect(asOutsider.status).toBe(404);
+    });
+
+    it("does not fail role setup when a custom role already uses a project role's name", async () => {
+      const other = `ws-collide-${randomUUID().slice(0, 8)}`;
+      try {
+        await RoleModel.create({ workspaceId: other, name: "Project viewer", kind: "workspace", isSystem: false, attributeIds: [] });
+        await expect(ensureSystemRolesForWorkspace(other)).resolves.toBeUndefined();
+      } finally {
+        await RoleModel.deleteMany({ workspaceId: other });
+      }
+    });
+
     it("keeps the member picker and project roles in step", async () => {
       const addition = await makeMember("Access Picked");
       const res = await mutate(

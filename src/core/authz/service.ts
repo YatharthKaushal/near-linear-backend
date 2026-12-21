@@ -52,10 +52,14 @@ export async function ensureSystemRolesForWorkspace(workspaceId: string): Promis
   await Promise.all([
     ...SYSTEM_PROJECT_ROLES.map((role) =>
       RoleModel.updateOne(
-        { workspaceId, name: role.name, isSystem: true },
+        // Matches on name alone (the unique index is {workspaceId, name}): a workspace that already
+        // has a role of that name keeps it, instead of this upsert failing with a duplicate-key
+        // error inside every login and signup.
+        { workspaceId, name: role.name },
         {
           $setOnInsert: {
             description: role.description,
+            isSystem: true,
             kind: "project",
             attributeIds: role.attributes.map((key) => idByKey.get(key)).filter((id) => id !== undefined),
           },
