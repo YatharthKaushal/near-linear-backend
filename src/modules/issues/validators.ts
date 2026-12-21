@@ -18,6 +18,8 @@ export const issueRowSchema = z.object({
   labelIds: z.array(z.string()),
   projectId: z.string().optional(),
   milestoneId: z.string().optional(),
+  /** The project phase this issue is grouped under. */
+  phaseId: z.string().optional(),
   cycleId: z.string().optional(),
   estimate: z.number().optional(),
   dueDate: z.string().optional(),

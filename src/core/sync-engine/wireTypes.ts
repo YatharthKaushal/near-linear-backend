@@ -23,7 +23,10 @@ export type ModelName =
   | "UserSettings"
   | "Invite"
   | "Initiative"
-  | "Cycle";
+  | "Cycle"
+  | "Stage"
+  | "ProjectPhase"
+  | "Task";
 
 export const MODEL_NAMES: ModelName[] = [
   "Workspace",
@@ -44,10 +47,13 @@ export const MODEL_NAMES: ModelName[] = [
   "Invite",
   "Initiative",
   "Cycle",
+  "Stage",
+  "ProjectPhase",
+  "Task",
 ];
 
 /** frontend/src/lib/data/types.ts:SCHEMA_VERSION. Bump in lockstep if the wire shape ever changes. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export type TransactionKind = "create" | "update" | "delete" | "archive" | "unarchive";
 

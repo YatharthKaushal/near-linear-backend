@@ -87,6 +87,12 @@ export const ATTRIBUTE_CATALOGUE: AttributeDefinition[] = [
     scope: "workspace",
   },
   {
+    key: "admin:pipelines:manage",
+    name: "Manage project stages",
+    description: "Add, rename, reorder and delete the stages project phases move through",
+    scope: "workspace",
+  },
+  {
     key: "project:people:manage",
     name: "Manage project people",
     description: "Add people to a project, change their project role and remove them",

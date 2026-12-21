@@ -283,6 +283,7 @@ async function applyOneTransaction(
     changes = { ...(parsed.data as Record<string, unknown>) };
     for (const field of entry.identityFields) delete changes[field]; // immutable post-creation
     for (const field of entry.serverOwnedFields ?? []) delete changes[field]; // server is the source of truth
+    for (const field of entry.immutableFields ?? []) delete changes[field]; // fixed at creation
     actionType = "U";
   }
 

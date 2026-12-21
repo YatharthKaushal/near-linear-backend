@@ -7,6 +7,8 @@ import { InitiativeModel } from "../../modules/initiatives";
 import { IntegrationRuleModel } from "../../modules/integrations/ruleModel";
 import { IssueModel } from "../../modules/issues";
 import { assigneesOf } from "../../modules/issues/model";
+import { ProjectPhaseModel } from "../../modules/phases/model";
+import { TaskModel } from "../../modules/tasks/model";
 import { LabelModel } from "../../modules/labels";
 import { MilestoneModel } from "../../modules/milestones";
 import { NotificationModel } from "../../modules/notifications";
@@ -117,6 +119,15 @@ export async function cascadeDelete(modelName: ModelName, id: string, workspaceI
         await MilestoneModel.deleteOne({ ...scope, id: m.id });
         await recordAction(workspaceId, "Milestone", m.id, "D", undefined);
       }
+      // Phases are part of the project and go with it (each clearing its own issue links and tasks first).
+      const phases = await ProjectPhaseModel.find({ ...scope, projectId: id }).select("id").lean<Row[]>();
+      for (const phase of phases) {
+        await cascadeDelete("ProjectPhase", phase.id, workspaceId);
+        await ProjectPhaseModel.deleteOne({ ...scope, id: phase.id });
+        await recordAction(workspaceId, "ProjectPhase", phase.id, "D", undefined, { existing: { id: phase.id, projectId: id } });
+      }
+      // Every task on the project, directly or through a phase, carries its projectId.
+      await cascadeDeleteRows(workspaceId, TaskModel, "Task", { projectId: id }, scope);
       await cascadeDeleteRows(workspaceId, ProjectUpdateModel, "ProjectUpdate", { projectId: id }, scope);
       await cascadeDeleteRows(workspaceId, ActivityModel, "Activity", { projectId: id }, scope);
       await cascadeDeleteRows(workspaceId, FavoriteModel, "Favorite", { entityType: "project", entityId: id }, scope);
@@ -126,6 +137,16 @@ export async function cascadeDelete(modelName: ModelName, id: string, workspaceI
     }
     case "Milestone": {
       await cascadeClearField(workspaceId, IssueModel, "Issue", "milestoneId", id, scope);
+      return;
+    }
+    case "ProjectPhase": {
+      await cascadeClearField(workspaceId, IssueModel, "Issue", "phaseId", id, scope);
+      await cascadeDeleteRows(workspaceId, TaskModel, "Task", { entityType: "phase", entityId: id }, scope);
+      return;
+    }
+    case "Task": {
+      // Subtasks keep existing as tasks of their own.
+      await cascadeClearField(workspaceId, TaskModel, "Task", "parentTaskId", id, scope);
       return;
     }
     case "Label": {
@@ -181,6 +202,10 @@ export async function cascadeDelete(modelName: ModelName, id: string, workspaceI
     }
     case "User": {
       await cascadeRemoveAssignee(workspaceId, id, scope);
+      // Their tasks stay, unassigned; they stop watching others'.
+      await cascadeClearField(workspaceId, TaskModel, "Task", "assigneeId", id, scope);
+      await cascadePullFromArray(workspaceId, TaskModel, "Task", "watcherIds", id, scope);
+      await cascadeClearField(workspaceId, ProjectPhaseModel, "ProjectPhase", "ownerId", id, scope);
       await cascadePullFromArray(workspaceId, IssueModel, "Issue", "subscriberIds", id, scope);
       await cascadeClearField(workspaceId, ProjectModel, "Project", "leadId", id, scope);
       await cascadePullFromArray(workspaceId, ProjectModel, "Project", "memberIds", id, scope);

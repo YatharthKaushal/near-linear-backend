@@ -39,7 +39,7 @@ describe("sync engine: GET /api/sync/bootstrap", () => {
     expect(lines.length).toBeGreaterThan(1);
 
     const trailer = lines[lines.length - 1];
-    expect(trailer).toMatchObject({ _trailer: true, schemaVersion: 7 });
+    expect(trailer).toMatchObject({ _trailer: true, schemaVersion: 8 });
     expect(typeof trailer.lastSyncId).toBe("number");
 
     const rows = lines.slice(0, -1);

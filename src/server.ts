@@ -4,6 +4,7 @@ import { env } from "./config/env";
 import { reconcileAllWorkspaceRoles } from "./core/authz";
 import { logger } from "./core/logger";
 import { backfillProjectRoles } from "./modules/access";
+import { ensureDefaultStages } from "./modules/stages";
 import { WorkspaceModel } from "./modules/workspaces";
 
 async function main(): Promise<void> {
@@ -18,6 +19,9 @@ async function main(): Promise<void> {
     for (const id of workspaceIds) {
       const created = await backfillProjectRoles(id);
       if (created > 0) logger.info({ workspaceId: id, created }, "Backfilled project roles");
+      // Every workspace needs the default project-phase stages; there is no shell on the server to run a backfill.
+      const stages = await ensureDefaultStages(id);
+      if (stages > 0) logger.info({ workspaceId: id, stages }, "Created default stages");
     }
   } catch (err) {
     logger.error({ err }, "Project-access migration failed; continuing to start");

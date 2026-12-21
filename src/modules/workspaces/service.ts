@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ensureDefaultStages } from "../stages";
 import { reissueAccessTokenForWorkspace } from "../auth";
 import { assignSystemRole } from "../../core/authz";
 import { ConflictError, ForbiddenError, NotFoundError } from "../../core/errors";
@@ -121,6 +122,7 @@ export async function createWorkspace(
   }
 
   await assignSystemRole(actorUserId, workspaceId, "admin");
+  await ensureDefaultStages(workspaceId);
   await WorkspaceMembershipModel.create({ userId: actorUserId, workspaceId, status: "active" });
 
   const [workspaceDoc, teamDoc] = await Promise.all([

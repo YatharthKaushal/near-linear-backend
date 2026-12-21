@@ -205,8 +205,8 @@ describe("workspaces: POST /workspaces and /workspaces/:id/switch", () => {
       .map((l) => JSON.parse(l));
     const rows = lines.slice(0, -1);
 
-    // Exactly what createWorkspace makes: 1 Workspace, 1 User, 1 UserSettings, 1 Team, 6 WorkflowStates.
-    expect(rows).toHaveLength(10);
+    // Exactly what createWorkspace makes: 1 Workspace, 1 User, 1 UserSettings, 1 Team, 6 WorkflowStates, 5 phase Stages.
+    expect(rows).toHaveLength(15);
     expect(rows.filter((r) => r.model === "Issue")).toHaveLength(0);
     expect(rows.filter((r) => r.model === "Workspace")[0].data).toMatchObject({ id: workspaceId, slug });
 

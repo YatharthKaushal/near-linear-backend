@@ -23,10 +23,17 @@ export interface AttributeOrOwnerRequirement {
   keys: string[];
   field: string;
 }
-export type AuthzRequirement = OwnerRequirement | AttributeRequirement | AttributeOrOwnerRequirement;
+/** Any signed-in member of the workspace; the model's own hook decides who may do what to a given row. */
+export interface MemberRequirement {
+  kind: "member";
+}
+export type AuthzRequirement = OwnerRequirement | AttributeRequirement | AttributeOrOwnerRequirement | MemberRequirement;
 
 export function attribute(...keys: string[]): AttributeRequirement {
   return { kind: "attribute", keys };
+}
+export function member(): MemberRequirement {
+  return { kind: "member" };
 }
 export function owner(field: string): OwnerRequirement {
   return { kind: "owner", field };
@@ -60,6 +67,7 @@ export function checkAuthorized(params: AuthzCheckParams): boolean {
     return resource?.[field] === actorUserId;
   };
 
+  if (requirement.kind === "member") return true;
   if (requirement.kind === "owner") {
     return ownerCheck(requirement.field);
   }

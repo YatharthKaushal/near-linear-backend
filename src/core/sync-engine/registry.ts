@@ -9,6 +9,9 @@ import { InviteModel, inviteAfterApply, inviteRowSchema } from "../../modules/in
 import { IssueModel, issueAfterApply, issueBeforeApply, issueRowSchema } from "../../modules/issues";
 import { LabelModel, labelRowSchema } from "../../modules/labels";
 import { MilestoneModel, milestoneRowSchema } from "../../modules/milestones";
+import { ProjectPhaseModel, phaseBeforeApply, projectPhaseRowSchema } from "../../modules/phases";
+import { StageModel, requireStageOf, stageBeforeApply, stageRowSchema } from "../../modules/stages";
+import { TaskModel, taskBeforeApply, taskRowSchema } from "../../modules/tasks";
 import { NotificationModel, notificationRowSchema } from "../../modules/notifications";
 import {
   ProjectModel,
@@ -28,7 +31,7 @@ import {
 } from "../../modules/view-preferences";
 import { WorkflowStateModel, workflowStateRowSchema } from "../../modules/workflow-states";
 import { WorkspaceModel, workspaceRowSchema } from "../../modules/workspaces";
-import { attribute, attributeOrOwner, owner, type AuthzRequirement } from "./authorization";
+import { attribute, attributeOrOwner, member, owner, type AuthzRequirement } from "./authorization";
 import { toUpdateSchema } from "./validation";
 import type { ModelName, TransactionKind } from "./wireTypes";
 
@@ -59,6 +62,8 @@ export interface RegistryEntry {
    * move the label without changing what the person could do (use POST /admin/members/:id/role).
    */
   serverOwnedFields?: string[];
+  /** Set when the row is created and never changed after: an update that names one is ignored. */
+  immutableFields?: string[];
   authorizationFor: (kind: TransactionKind) => AuthzRequirement;
   hooks?: {
     beforeApply?: (ctx: HookContext) => Promise<void> | void;
@@ -67,6 +72,13 @@ export interface RegistryEntry {
 }
 
 const always = <T>(value: T) => () => value;
+
+/** Runs several hooks in order; the first to throw stops the rest. */
+const composeHooks =
+  (...hooks: Array<(ctx: HookContext) => Promise<void> | void>) =>
+  async (ctx: HookContext): Promise<void> => {
+    for (const hook of hooks) await hook(ctx);
+  };
 
 /**
  * One entry per sync-wire model (docs/IMPLEMENTATION_PLAN.md Phase 6, task 1). Every entry here
@@ -233,6 +245,34 @@ export const REGISTRY: Record<ModelName, RegistryEntry> = {
     authorizationFor: always(attribute("project:manage")),
     // Phase 9, task 2: generates `slug` on create when the client omits it.
     hooks: { beforeApply: initiativeBeforeApply },
+  },
+  Stage: {
+    model: StageModel,
+    createSchema: stageRowSchema,
+    updateSchema: toUpdateSchema(stageRowSchema),
+    identityFields: [],
+    authorizationFor: always(attribute("admin:pipelines:manage")),
+    // Delete moves the stage's phases to a sibling first; the last stage can't be deleted.
+    hooks: { beforeApply: stageBeforeApply },
+  },
+  ProjectPhase: {
+    model: ProjectPhaseModel,
+    createSchema: projectPhaseRowSchema,
+    updateSchema: toUpdateSchema(projectPhaseRowSchema),
+    identityFields: [],
+    authorizationFor: always(attribute("project:manage")),
+    hooks: { beforeApply: composeHooks(requireStageOf("phase"), phaseBeforeApply) },
+  },
+  Task: {
+    model: TaskModel,
+    createSchema: taskRowSchema,
+    updateSchema: toUpdateSchema(taskRowSchema),
+    identityFields: ["creatorId"],
+    serverOwnedFields: ["completedAt", "projectId"],
+    immutableFields: ["entityType", "entityId"],
+    // Who may create, change or delete a task depends on its project; taskBeforeApply decides.
+    authorizationFor: always(member()),
+    hooks: { beforeApply: taskBeforeApply },
   },
   Cycle: {
     model: CycleModel,

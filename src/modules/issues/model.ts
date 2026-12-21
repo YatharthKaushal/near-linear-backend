@@ -21,6 +21,7 @@ const issueSchema = wireSchema({
   labelIds: { type: [String], required: true }, // always present, may be []
   projectId: { type: String, required: false },
   milestoneId: { type: String, required: false },
+  phaseId: { type: String, required: false }, // grouped under a ProjectPhase
   cycleId: { type: String, required: false },
   estimate: { type: Number, required: false },
   dueDate: { type: String, required: false },

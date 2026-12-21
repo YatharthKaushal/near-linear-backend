@@ -1,4 +1,5 @@
 import type { AccessContext } from "../authz/access";
+import { ProjectPhaseModel } from "../../modules/phases/model";
 import { IssueModel } from "../../modules/issues";
 import type { ModelName } from "./wireTypes";
 
@@ -6,7 +7,7 @@ import type { ModelName } from "./wireTypes";
  * Phase 19 - where a row "sits" for read-scope purposes, and who may therefore read it.
  *
  * A placement says which project and/or team a row belongs to:
- *   - project-owned rows (Project, Milestone, ProjectUpdate) sit in a project;
+ *   - project-owned rows (Project, Milestone, ProjectUpdate, ProjectPhase, Task) sit in a project;
  *   - an Issue sits in its project, or - with none - in its team; Comments and issue Activity follow
  *     their issue, project Activity follows its project;
  *   - Team / WorkflowState / Cycle sit in a team and are readable by everyone who can see the team
@@ -37,7 +38,19 @@ export async function placementOf(workspaceId: string, modelName: ModelName, row
       return { projectId: str(row.id) };
     case "Milestone":
     case "ProjectUpdate":
+    case "ProjectPhase":
       return { projectId: str(row.projectId) };
+    case "Task": {
+      // A task sits in the project it is attached to, directly or through a phase. The stored
+      // `projectId` is server-derived, so on create (before the hook has run) work it out from the
+      // attachment instead of trusting a client value.
+      if (str(row.entityType) === "project") return { projectId: str(row.entityId) };
+      if (str(row.entityType) === "phase") {
+        const phase = await ProjectPhaseModel.findOne({ workspaceId, id: str(row.entityId) }).select("projectId").lean<Row | null>();
+        return { projectId: str(phase?.projectId) };
+      }
+      return { projectId: str(row.projectId) };
+    }
     case "Issue":
       return { projectId: str(row.projectId), teamId: str(row.teamId) };
     case "Comment":
@@ -109,6 +122,8 @@ export async function readFilterFor(
       return { id: { $in: projects } };
     case "Milestone":
     case "ProjectUpdate":
+    case "ProjectPhase":
+    case "Task":
       return { projectId: { $in: projects } };
     case "Issue":
       return issueFilter;
