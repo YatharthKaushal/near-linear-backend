@@ -164,6 +164,7 @@ async function applyOneTransaction(
     }
     const data: Record<string, unknown> = { ...(parsed.data as Record<string, unknown>) };
     for (const field of entry.identityFields) data[field] = actor.userId;
+    for (const field of entry.serverOwnedFields ?? []) delete data[field]; // the server's to set
 
     const createPlacement = await placementOf(actor.workspaceId, modelName, { ...data, id: tx.modelId });
     const createProjectId = createPlacement?.projectId;
@@ -281,6 +282,7 @@ async function applyOneTransaction(
     }
     changes = { ...(parsed.data as Record<string, unknown>) };
     for (const field of entry.identityFields) delete changes[field]; // immutable post-creation
+    for (const field of entry.serverOwnedFields ?? []) delete changes[field]; // server is the source of truth
     actionType = "U";
   }
 

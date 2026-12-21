@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+export const memberRoleBodySchema = z.object({
+  role: z.enum(["admin", "member", "guest"]),
+});
+
 export const userIdParamSchema = z.object({ id: z.string().min(1) });
 
 export const pendingMembersQuerySchema = z.object({

@@ -53,6 +53,12 @@ export interface RegistryEntry {
   updateSchema: z.ZodTypeAny;
   /** Forced to the actor's id on create; stripped (never applied) on update — §8.1 item 4. */
   identityFields: string[];
+  /**
+   * Fields only the server writes. A client's value is dropped on create and on update, never
+   * applied. `User.role` is the display mirror of a role assignment: changing it through sync used to
+   * move the label without changing what the person could do (use POST /admin/members/:id/role).
+   */
+  serverOwnedFields?: string[];
   authorizationFor: (kind: TransactionKind) => AuthzRequirement;
   hooks?: {
     beforeApply?: (ctx: HookContext) => Promise<void> | void;
@@ -89,6 +95,7 @@ export const REGISTRY: Record<ModelName, RegistryEntry> = {
     createSchema: userRowSchema,
     updateSchema: toUpdateSchema(userRowSchema),
     identityFields: [],
+    serverOwnedFields: ["role"],
     authorizationFor: (kind) =>
       kind === "update"
         ? attributeOrOwner(["admin:users:manage"], "id") // self-profile-edit OR an admin

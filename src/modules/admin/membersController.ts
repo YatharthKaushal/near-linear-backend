@@ -5,7 +5,8 @@ import { ok } from "../../core/response";
 import { revokeAllSessions } from "../auth/service";
 import { UserModel } from "../users";
 import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
-import { pendingMembersQuerySchema, userIdParamSchema } from "./validators";
+import { memberRoleBodySchema, pendingMembersQuerySchema, userIdParamSchema } from "./validators";
+import { recordAction } from "../../core/sync-engine/recordAction";
 
 /** GET /admin/members?status=pending (docs/IMPLEMENTATION_PLAN.md Phase 11, task 3). */
 export async function getMembers(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -159,6 +160,32 @@ export async function postReactivateMember(req: Request, res: Response, next: Ne
     const role = user.role === "admin" || user.role === "guest" ? user.role : "member";
     await assignSystemRole(userId, actor.workspaceId, role);
     ok(res, { userId, status: "active", role });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /admin/members/:id/role: the one way a member's role changes. It swaps the real role
+ * assignment and mirrors the name onto `User.role` in one call, so the two cannot drift, then tells
+ * connected clients about the new label. You cannot change your own role: the last admin demoting
+ * themselves would lock the workspace's admin surface for everyone.
+ */
+export async function postMemberRole(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const actor = req.actor!;
+    const { id: userId } = userIdParamSchema.parse(req.params);
+    const { role } = memberRoleBodySchema.parse(req.body ?? {});
+
+    const user = await UserModel.findOne({ id: userId, workspaceId: actor.workspaceId }).lean<{ role?: string } | null>();
+    if (!user) throw new NotFoundError("No such member in this workspace");
+    if (userId === actor.userId && role !== "admin") {
+      throw new ForbiddenError("You cannot change your own role. Ask another admin to do it.");
+    }
+
+    await assignSystemRole(userId, actor.workspaceId, role);
+    if (user.role !== role) await recordAction(actor.workspaceId, "User", userId, "U", { id: userId, role });
+    ok(res, { userId, role });
   } catch (err) {
     next(err);
   }

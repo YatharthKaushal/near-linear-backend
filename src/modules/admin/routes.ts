@@ -4,6 +4,7 @@ import { requireAuth } from "../auth";
 import {
   getMembers,
   postApproveMember,
+  postMemberRole,
   postDeactivateMember,
   postReactivateMember,
   postRejectMember,
@@ -45,6 +46,7 @@ adminRouter.use(requireAuth);
 adminRouter.get("/members", authorize("admin:users:manage"), getMembers);
 adminRouter.post("/members/:id/approve", authorize("admin:users:manage"), postApproveMember);
 adminRouter.post("/members/:id/reject", authorize("admin:users:manage"), postRejectMember);
+adminRouter.post("/members/:id/role", authorize("admin:users:manage"), postMemberRole);
 adminRouter.post("/members/:id/deactivate", authorize("admin:users:manage"), postDeactivateMember);
 adminRouter.post("/members/:id/reactivate", authorize("admin:users:manage"), postReactivateMember);
 

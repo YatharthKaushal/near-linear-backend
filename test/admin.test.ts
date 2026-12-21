@@ -636,4 +636,99 @@ describe("admin module (Phase 11)", () => {
     });
   });
 
+
+  /**
+   * Phase 15, task 3. The members UI used to change a role by enqueueing `update User {role}`
+   * through the sync engine. `UserData.role` is only a display mirror, so that moved a label and
+   * left the RoleAssignment `can()` actually reads untouched — an admin "demoting" someone changed
+   * nothing about what they could do. This endpoint is now the single path, and it must move the
+   * real grant, not just the label.
+   */
+  describe("member role changes (POST /admin/members/:id/role)", () => {
+    let subjectUserId: string;
+
+    beforeAll(async () => {
+      subjectUserId = randomUUID();
+      createdUserIds.push(subjectUserId);
+      await UserModel.create({
+        id: subjectUserId,
+        workspaceId: WORKSPACE_ID,
+        email: `${subjectUserId}@example.test`,
+        name: "Role Subject",
+        displayName: "Role Subject",
+        initials: "RS",
+        avatarColor: "#000000",
+      });
+      await assignSystemRole(subjectUserId, WORKSPACE_ID, "member");
+    });
+
+    it("moves the real role assignment, not just the display field", async () => {
+      const before = await getEffectiveAttributes(subjectUserId, WORKSPACE_ID);
+      expect(before.map((g) => g.key)).not.toContain("admin:users:manage");
+
+      const res = await request(app)
+        .post(`/admin/members/${subjectUserId}/role`)
+        .set("Cookie", adminCookie)
+        .send({ role: "admin" });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ userId: subjectUserId, role: "admin" });
+
+      // The half that used to be missing: real attributes, resolved live.
+      const after = await getEffectiveAttributes(subjectUserId, WORKSPACE_ID);
+      expect(after.map((g) => g.key)).toContain("admin:users:manage");
+
+      // …and the half that used to be the only one: the display mirror stays in step.
+      const row = await UserModel.findOne({ id: subjectUserId, workspaceId: WORKSPACE_ID }).lean();
+      expect(row?.role).toBe("admin");
+    });
+
+    it("demotes symmetrically, dropping the attributes again", async () => {
+      const res = await request(app)
+        .post(`/admin/members/${subjectUserId}/role`)
+        .set("Cookie", adminCookie)
+        .send({ role: "guest" });
+      expect(res.status).toBe(200);
+
+      const after = await getEffectiveAttributes(subjectUserId, WORKSPACE_ID);
+      expect(after.map((g) => g.key)).not.toContain("admin:users:manage");
+      expect(after.map((g) => g.key)).toContain("comment:create"); // the guest role's one attribute
+
+      const row = await UserModel.findOne({ id: subjectUserId, workspaceId: WORKSPACE_ID }).lean();
+      expect(row?.role).toBe("guest");
+    });
+
+    it("refuses to let an admin change their own role", async () => {
+      const res = await request(app)
+        .post(`/admin/members/${ADMIN_USER_ID}/role`)
+        .set("Cookie", adminCookie)
+        .send({ role: "member" });
+      expect(res.status).toBe(403);
+
+      // Unchanged — the last admin can't strand the workspace.
+      const after = await getEffectiveAttributes(ADMIN_USER_ID, WORKSPACE_ID);
+      expect(after.map((g) => g.key)).toContain("admin:users:manage");
+    });
+
+    it("refuses a non-admin, and an unknown member", async () => {
+      const asMember = await request(app)
+        .post(`/admin/members/${subjectUserId}/role`)
+        .set("Cookie", memberCookie)
+        .send({ role: "admin" });
+      expect(asMember.status).toBe(403);
+
+      const unknown = await request(app)
+        .post(`/admin/members/${randomUUID()}/role`)
+        .set("Cookie", adminCookie)
+        .send({ role: "member" });
+      expect(unknown.status).toBe(404);
+    });
+
+    it("rejects a role name outside the three system roles", async () => {
+      const res = await request(app)
+        .post(`/admin/members/${subjectUserId}/role`)
+        .set("Cookie", adminCookie)
+        .send({ role: "superuser" });
+      expect(res.status).toBe(400);
+    });
+  });
 });
