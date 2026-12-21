@@ -1,4 +1,6 @@
 import { recordAction } from "../../core/sync-engine/recordAction";
+import { toWireShape } from "../../core/sync-engine/schemaHelpers";
+import { UserModel } from "../users";
 import { InviteModel } from "./model";
 import { InviteTokenModel } from "./tokenModel";
 
@@ -39,4 +41,17 @@ export async function consumeInvite(workspaceId: string, inviteId: string): Prom
   await InviteModel.deleteOne({ workspaceId, id: inviteId });
   await recordAction(workspaceId, "Invite", inviteId, "D", undefined);
   await InviteTokenModel.deleteMany({ inviteId });
+}
+
+/**
+ * Tells already-connected clients about a User row that was written straight to Mongo (signup and
+ * invite acceptance bypass the sync engine - the person isn't authorized yet, see service.ts). With
+ * no SyncAction for it, existing browsers never learn the member exists: their live stream has no
+ * event, and a reload only replays actions after the client's last sync id, so an admin would not
+ * see the new person in Members until their local cache was cleared.
+ */
+export async function announceUser(workspaceId: string, userId: string): Promise<void> {
+  const doc = await UserModel.findOne({ workspaceId, id: userId }).lean<Record<string, unknown> | null>();
+  if (!doc) return;
+  await recordAction(workspaceId, "User", userId, "I", { ...toWireShape(doc), id: userId });
 }

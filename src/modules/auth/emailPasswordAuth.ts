@@ -5,7 +5,7 @@ import { ConflictError, ForbiddenError, UnauthorizedError } from "../../core/err
 import { assignSystemRole } from "../../core/authz";
 import { UserModel } from "../users";
 // Direct imports (not the `../invites` barrel) - its router imports this module's `requireAuth`.
-import { consumeInvite, findPendingInviteForEmail } from "../invites/signupInvite";
+import { announceUser, consumeInvite, findPendingInviteForEmail } from "../invites/signupInvite";
 // Direct file imports — see the comment in ./controller.ts for why not `../workspaces`.
 import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
 import { WorkspaceModel } from "../workspaces/model";
@@ -133,6 +133,7 @@ export async function signup(input: SignupInput, ctx: RequestContext): Promise<A
   if (!requiresApproval) {
     await assignSystemRole(userId, workspace.id, role);
   }
+  await announceUser(workspace.id, userId);
   if (invite) {
     await consumeInvite(workspace.id, invite.id);
   }

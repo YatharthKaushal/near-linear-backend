@@ -222,6 +222,10 @@ describe("admin module (Phase 11)", () => {
       expect(await WorkspaceMembershipModel.findOne({ userId: stored!.id, workspaceId: WORKSPACE_ID }).lean()).toMatchObject({ status: "active" });
       expect(await InviteModel.findOne({ workspaceId: WORKSPACE_ID, id: inviteId }).lean()).toBeNull();
       expect(await SyncActionModel.findOne({ modelId: inviteId, action: "D" }).lean()).not.toBeNull();
+      // Connected clients (an admin's Members page) are told the new member exists.
+      const announced = await SyncActionModel.findOne({ modelId: stored!.id, modelName: "User", action: "I" }).lean<{ data: { email: string; role: string } } | null>();
+      expect(announced?.data).toMatchObject({ email, role: "admin" });
+      createdInviteIds.push(stored!.id); // SyncAction cleanup keys on modelId
     });
 
     it("with SIGNUP_REQUIRE_INVITE on, signup without an invite is refused", async () => {
@@ -278,6 +282,8 @@ describe("admin module (Phase 11)", () => {
       expect(await InviteModel.findOne({ workspaceId: WORKSPACE_ID, id: inviteId }).lean()).toBeNull();
       const deleteAction = await SyncActionModel.findOne({ modelId: inviteId, action: "D" }).lean();
       expect(deleteAction).not.toBeNull();
+      expect(await SyncActionModel.findOne({ modelId: stored!.id, modelName: "User", action: "I" }).lean()).not.toBeNull();
+      createdInviteIds.push(stored!.id); // SyncAction cleanup keys on modelId
 
       // The token is single-use.
       const secondAttempt = await request(app)

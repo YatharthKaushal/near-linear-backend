@@ -8,7 +8,7 @@ import { createSession, type IssuedTokens, type RequestContext } from "../auth/s
 import { UserModel } from "../users";
 import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
 import { InviteModel } from "./model";
-import { consumeInvite } from "./signupInvite";
+import { announceUser, consumeInvite } from "./signupInvite";
 import { hashInviteToken } from "./token";
 import { InviteTokenModel } from "./tokenModel";
 import type { AcceptInviteInput } from "./validators";
@@ -109,6 +109,7 @@ export async function acceptInvite(
   );
   await assignSystemRole(userId, workspaceId, invite.role);
 
+  await announceUser(workspaceId, userId);
   await consumeInvite(workspaceId, invite.id);
 
   const issued = await createSession(userId, workspaceId, ctx);
