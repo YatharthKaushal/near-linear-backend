@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
-import { ConflictError, UnauthorizedError } from "../../core/errors";
+import { env } from "../../config/env";
+import { ConflictError, ForbiddenError, UnauthorizedError } from "../../core/errors";
 import { assignSystemRole } from "../../core/authz";
 import { UserModel } from "../users";
+// Direct imports (not the `../invites` barrel) - its router imports this module's `requireAuth`.
+import { consumeInvite, findPendingInviteForEmail } from "../invites/signupInvite";
 // Direct file imports — see the comment in ./controller.ts for why not `../workspaces`.
 import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
 import { WorkspaceModel } from "../workspaces/model";
@@ -82,7 +85,18 @@ export async function signup(input: SignupInput, ctx: RequestContext): Promise<A
     throw new ConflictError("An account with this email already exists — log in instead.");
   }
 
-  const workspace = await getSoleWorkspaceOrThrow();
+  // An admin-issued invite for this address wins: the person joins the inviting workspace with the
+  // invited role, and that invite counts as the approval (so `signupApprovalRequired` is skipped).
+  // Without one, signup is either closed (SIGNUP_REQUIRE_INVITE) or joins the oldest workspace as a
+  // plain member exactly as before.
+  const invite = await findPendingInviteForEmail(input.email);
+  if (!invite && env.SIGNUP_REQUIRE_INVITE === "true") {
+    throw new ForbiddenError(
+      "Sign-up is by invitation only. Ask a workspace admin to invite this email address.",
+    );
+  }
+  const workspace = invite ? { id: invite.workspaceId } : await getSoleWorkspaceOrThrow();
+  const role = invite?.role ?? "member";
   const userId = randomUUID();
   const displayName = input.name ?? input.email.split("@")[0]!;
 
@@ -94,7 +108,7 @@ export async function signup(input: SignupInput, ctx: RequestContext): Promise<A
     displayName,
     initials: initialsFrom(displayName),
     avatarColor: avatarColorFrom(input.email),
-    role: "member",
+    role,
     joinedAt: new Date().toISOString(),
   });
 
@@ -109,7 +123,7 @@ export async function signup(input: SignupInput, ctx: RequestContext): Promise<A
   const settings = await WorkspaceSettingsModel.findOne({ workspaceId: workspace.id }).lean<{
     signupApprovalRequired: boolean;
   } | null>();
-  const requiresApproval = settings?.signupApprovalRequired === true;
+  const requiresApproval = invite === null && settings?.signupApprovalRequired === true;
 
   await WorkspaceMembershipModel.create({
     userId,
@@ -117,7 +131,10 @@ export async function signup(input: SignupInput, ctx: RequestContext): Promise<A
     status: requiresApproval ? "pending" : "active",
   });
   if (!requiresApproval) {
-    await assignSystemRole(userId, workspace.id, "member");
+    await assignSystemRole(userId, workspace.id, role);
+  }
+  if (invite) {
+    await consumeInvite(workspace.id, invite.id);
   }
 
   const issued = await createSession(userId, workspace.id, ctx);

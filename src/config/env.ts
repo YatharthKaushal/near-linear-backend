@@ -33,6 +33,11 @@ const envSchema = z.object({
   // fail.
   COOKIE_SECURE: z.enum(["true", "false"]).optional(),
 
+  // When "true", `POST /auth/signup` only works for an email address that has a pending workspace
+  // invite (the invitee is created with the invited role and the invite is marked accepted).
+  // Unset/"false" keeps signup open: anyone can join the oldest workspace as a member.
+  SIGNUP_REQUIRE_INVITE: z.enum(["true", "false"]).optional(),
+
   // Auth (Phase 3+). Access tokens are signed with this — 32+ chars so it's not brute-forceable.
   JWT_ACCESS_SECRET: z.string().min(32, "JWT_ACCESS_SECRET must be at least 32 characters"),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),

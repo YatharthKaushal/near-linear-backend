@@ -3,6 +3,7 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import { connectDb, disconnectDb } from "../src/config/db";
+import { env } from "../src/config/env";
 import {
   AttributeAssignmentModel,
   RoleAssignmentModel,
@@ -162,6 +163,78 @@ describe("admin module (Phase 11)", () => {
       const tokenDoc = await InviteTokenModel.findOne({ inviteId }).lean();
       expect(tokenDoc).not.toBeNull();
       spy.mockRestore();
+    });
+
+    it("an admin can fetch a shareable link for a pending invite; a member cannot", async () => {
+      const spy = vi.spyOn(mailer, "sendInviteEmail").mockResolvedValue(undefined);
+      const inviteId = randomUUID();
+      createdInviteIds.push(inviteId);
+      const email = `linkee-${randomUUID()}@example.test`;
+      await mutate(adminCookie, [
+        tx("create", "Invite", inviteId, {
+          id: inviteId, email, role: "member", invitedById: "x", status: "pending", createdAt: new Date().toISOString(),
+        }),
+      ]);
+      spy.mockRestore();
+
+      const denied = await request(app).post(`/invites/${inviteId}/link`).set("Cookie", memberCookie);
+      expect(denied.status).toBe(403);
+      const anon = await request(app).post(`/invites/${inviteId}/link`);
+      expect(anon.status).toBe(401);
+      const missing = await request(app).post(`/invites/${randomUUID()}/link`).set("Cookie", adminCookie);
+      expect(missing.status).toBe(404);
+
+      const res = await request(app).post(`/invites/${inviteId}/link`).set("Cookie", adminCookie);
+      expect(res.status).toBe(200);
+      const url = res.body.data.url as string;
+      expect(url).toMatch(/\/invites\/[a-f0-9]{64}\/accept$/);
+
+      // The link it hands out actually works.
+      const token = new URL(url).pathname.split("/")[2]!;
+      const accept = await request(app).post(`/invites/${token}/accept`).send({ name: "Link Person", password: "correct horse battery staple" });
+      expect(accept.status).toBe(200);
+      const stored = await UserModel.findOne({ email }).lean<{ id: string } | null>();
+      createdUserIds.push(stored!.id);
+      // Accepting revokes every token minted for the invite.
+      expect(await InviteTokenModel.countDocuments({ inviteId })).toBe(0);
+    });
+
+    it("signing up with an invited email grants the invited role and marks the invite accepted", async () => {
+      const spy = vi.spyOn(mailer, "sendInviteEmail").mockResolvedValue(undefined);
+      const inviteId = randomUUID();
+      createdInviteIds.push(inviteId);
+      const email = `signup-invitee-${randomUUID()}@example.test`;
+      await mutate(adminCookie, [
+        tx("create", "Invite", inviteId, {
+          id: inviteId, email: email.toUpperCase().replace("@EXAMPLE.TEST", "@example.test"), role: "admin", invitedById: "x", status: "pending", createdAt: new Date().toISOString(),
+        }),
+      ]);
+      spy.mockRestore();
+
+      const res = await request(app).post("/auth/signup").send({ email, password: "correct horse battery staple", name: "Sign Up Invitee" });
+      expect(res.status).toBe(201);
+      const stored = await UserModel.findOne({ email }).lean<{ id: string; workspaceId: string; role: string } | null>();
+      expect(stored).toMatchObject({ workspaceId: WORKSPACE_ID, role: "admin" });
+      createdUserIds.push(stored!.id);
+
+      const effective = await getEffectiveAttributes(stored!.id, WORKSPACE_ID);
+      expect(effective.map((a) => a.key)).toEqual(expect.arrayContaining(["admin:users:manage"]));
+      expect(await WorkspaceMembershipModel.findOne({ userId: stored!.id, workspaceId: WORKSPACE_ID }).lean()).toMatchObject({ status: "active" });
+      expect(await InviteModel.findOne({ workspaceId: WORKSPACE_ID, id: inviteId }).lean()).toBeNull();
+      expect(await SyncActionModel.findOne({ modelId: inviteId, action: "D" }).lean()).not.toBeNull();
+    });
+
+    it("with SIGNUP_REQUIRE_INVITE on, signup without an invite is refused", async () => {
+      const previous = env.SIGNUP_REQUIRE_INVITE;
+      env.SIGNUP_REQUIRE_INVITE = "true";
+      try {
+        const email = `uninvited-${randomUUID()}@example.test`;
+        const res = await request(app).post("/auth/signup").send({ email, password: "correct horse battery staple" });
+        expect(res.status).toBe(403);
+        expect(await UserModel.findOne({ email }).lean()).toBeNull();
+      } finally {
+        env.SIGNUP_REQUIRE_INVITE = previous;
+      }
     });
 
     it("accepting an invite for a brand-new email creates the account, membership, and role", async () => {

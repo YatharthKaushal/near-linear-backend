@@ -1,9 +1,7 @@
-import { env } from "../../config/env";
 import type { HookContext } from "../../core/sync-engine/registry";
 import { UserModel } from "../users";
 import { sendInviteEmail } from "./mailer";
-import { generateInviteToken, hashInviteToken, INVITE_TOKEN_TTL_MS } from "./token";
-import { InviteTokenModel } from "./tokenModel";
+import { mintInviteLink } from "./link";
 
 /**
  * docs/IMPLEMENTATION_PLAN.md Phase 11, task 1's "sends an email with an acceptance link/token" —
@@ -18,19 +16,12 @@ export async function inviteAfterApply(ctx: HookContext): Promise<void> {
   const email = ctx.data.email;
   if (typeof email !== "string") return; // schema already guarantees this; defensive only
 
-  const rawToken = generateInviteToken();
-  await InviteTokenModel.create({
-    inviteId: ctx.modelId,
-    workspaceId: ctx.actor.workspaceId,
-    tokenHash: hashInviteToken(rawToken),
-    expiresAt: new Date(Date.now() + INVITE_TOKEN_TTL_MS),
-  });
+  const acceptUrl = await mintInviteLink(ctx.actor.workspaceId, ctx.modelId);
 
   const inviter = await UserModel.findOne({
     workspaceId: ctx.actor.workspaceId,
     id: ctx.actor.userId,
   }).lean<{ displayName: string } | null>();
 
-  const acceptUrl = `${env.APP_ORIGIN}/invites/${rawToken}/accept`;
   await sendInviteEmail(email, acceptUrl, inviter?.displayName ?? "A workspace admin");
 }

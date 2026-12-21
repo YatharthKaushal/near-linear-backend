@@ -5,8 +5,11 @@ import { toWireShape } from "../../core/sync-engine/schemaHelpers";
 import { setAccessTokenCookie, setRefreshTokenCookie } from "../auth/cookies";
 import { UserModel } from "../users";
 import { WorkspaceModel } from "../workspaces/model";
+import { NotFoundError } from "../../core/errors";
+import { InviteModel } from "./model";
+import { mintInviteLink } from "./link";
 import { acceptInvite } from "./service";
-import { acceptInviteBodySchema, acceptInviteParamsSchema } from "./validators";
+import { acceptInviteBodySchema, acceptInviteParamsSchema, inviteLinkParamsSchema } from "./validators";
 
 /**
  * Public — not behind `requireAuth` (docs/IMPLEMENTATION_PLAN.md Phase 11, task 2: "the invitee
@@ -46,6 +49,26 @@ export async function postAcceptInvite(req: Request, res: Response, next: NextFu
       },
       200,
     );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Admin-only (`admin:invites:manage`, same attribute the sync engine requires to create/revoke an
+ * Invite). Returns a shareable accept link for a pending invite - the workaround for there being no
+ * mail provider: the admin copies it and sends it however they like. Mints a new token per call
+ * because only token hashes are stored (see link.ts).
+ */
+export async function postInviteLink(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { id } = inviteLinkParamsSchema.parse(req.params);
+    const workspaceId = req.actor!.workspaceId;
+    const invite = await InviteModel.findOne({ workspaceId, id, status: "pending" }).lean();
+    if (!invite) {
+      throw new NotFoundError("That invite does not exist or is no longer pending.");
+    }
+    ok(res, { url: await mintInviteLink(workspaceId, id) }, 200);
   } catch (err) {
     next(err);
   }

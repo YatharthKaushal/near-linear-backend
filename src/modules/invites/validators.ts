@@ -20,3 +20,7 @@ export const acceptInviteBodySchema = z.object({
   password: z.string().min(8, "password must be at least 8 characters").optional(),
 });
 export type AcceptInviteInput = z.infer<typeof acceptInviteBodySchema>;
+
+export const inviteLinkParamsSchema = z.object({
+  id: z.string().min(1),
+});

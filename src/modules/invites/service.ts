@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { assignSystemRole } from "../../core/authz";
 import { ConflictError, UnauthorizedError } from "../../core/errors";
-import { recordAction } from "../../core/sync-engine/recordAction";
 import { avatarColorFrom, initialsFrom } from "../auth/emailPasswordAuth";
 import { AuthCredentialModel } from "../auth/credentialModel";
 import { hashPassword } from "../auth/password";
@@ -9,6 +8,7 @@ import { createSession, type IssuedTokens, type RequestContext } from "../auth/s
 import { UserModel } from "../users";
 import { WorkspaceMembershipModel } from "../workspaces/membershipModel";
 import { InviteModel } from "./model";
+import { consumeInvite } from "./signupInvite";
 import { hashInviteToken } from "./token";
 import { InviteTokenModel } from "./tokenModel";
 import type { AcceptInviteInput } from "./validators";
@@ -109,9 +109,7 @@ export async function acceptInvite(
   );
   await assignSystemRole(userId, workspaceId, invite.role);
 
-  await InviteModel.deleteOne({ workspaceId, id: invite.id });
-  await recordAction(workspaceId, "Invite", invite.id, "D", undefined);
-  await InviteTokenModel.deleteOne({ _id: tokenDoc._id });
+  await consumeInvite(workspaceId, invite.id);
 
   const issued = await createSession(userId, workspaceId, ctx);
   return { issued, userId, workspaceId };
