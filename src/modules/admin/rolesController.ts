@@ -26,6 +26,7 @@ interface RoleWithAttributes {
   name: string;
   description?: string;
   isSystem: boolean;
+  kind?: "workspace" | "project";
   attributeIds: { _id: unknown; key: string }[];
 }
 
@@ -35,6 +36,7 @@ function serializeRole(role: RoleWithAttributes) {
     name: role.name,
     description: role.description,
     isSystem: role.isSystem,
+    kind: role.kind ?? "workspace",
     attributes: role.attributeIds.map((a) => ({ id: String(a._id), key: a.key })),
   };
 }
