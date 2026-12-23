@@ -1,0 +1,52 @@
+# Example nginx for running the gateway beside the PMS backend. Not run in the environment this was
+# written in; adapt names, certificates and paths to the existing nginx setup.
+#
+# The gateway listens on 127.0.0.1:8787 only (HOST=127.0.0.1 in its settings). Nothing reaches it
+# except through nginx.
+
+# 1) The gateway's own hostname. Claude Code, Codex and Gemini CLI talk to this directly
+#    (ANTHROPIC_BASE_URL=https://ai.example.com/anthropic, and so on). Point this name's DNS straight at
+#    the server's fixed (Elastic) IP, NOT through CloudFront: model answers stream for minutes, and a CDN
+#    in the middle can buffer them or cut a quiet connection.
+server {
+    listen 443 ssl http2;
+    server_name ai.example.com;
+
+    # ssl_certificate     /etc/letsencrypt/live/ai.example.com/fullchain.pem;
+    # ssl_certificate_key /etc/letsencrypt/live/ai.example.com/privkey.pem;
+
+    # Matches the gateway's own cap (MAX_BODY_BYTES, 64 MiB by default); long prompts and images are big.
+    client_max_body_size 64m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Streaming answers must reach the client as they are produced.
+        proxy_buffering off;
+        proxy_request_buffering off;
+        # A model can think for a long time before its first token.
+        proxy_read_timeout 900s;
+        proxy_send_timeout 900s;
+    }
+}
+
+# 2) The settings pages in the PMS web app call /api/ai/* on the app's own origin. Add this inside the
+#    EXISTING server block that already routes /auth, /api/sync and /admin to the backend. The trailing
+#    slashes strip "/api/ai/" and send the rest to the gateway's /console/.
+#    (Skip this, and set AI_GATEWAY_ORIGIN in the web app instead, if the web app is not behind this nginx.)
+#
+#    location /api/ai/ {
+#        proxy_pass http://127.0.0.1:8787/console/;
+#        proxy_http_version 1.1;
+#        proxy_set_header Connection "";
+#        proxy_set_header Host $host;
+#        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#        proxy_set_header X-Forwarded-Proto $scheme;
+#        proxy_buffering off;           # the Flow agent's chat is a server-sent-event stream
+#        proxy_read_timeout 900s;
+#    }

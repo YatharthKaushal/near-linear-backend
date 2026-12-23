@@ -98,6 +98,32 @@ export const ATTRIBUTE_CATALOGUE: AttributeDefinition[] = [
     description: "Add people to a project, change their project role and remove them",
     scope: "project",
   },
+  /**
+   * The AI gateway (services/ai-gateway). It is a separate process, so its checks are not `can()`
+   * calls in this codebase: the gateway reads the caller's WORKSPACE-WIDE attributes from
+   * GET /auth/me (`workspacePermissions`) and decides from those. They are workspace-scoped on
+   * purpose; a grant on one team or project is ignored by the gateway. The admin role holds all of
+   * them through the usual catalogue reconciliation. `ai:use` only matters when the gateway runs
+   * with REQUIRE_AI_USE_ATTRIBUTE=true; otherwise every active member may use AI.
+   */
+  {
+    key: "ai:admin",
+    name: "Manage AI access",
+    description: "Add provider API keys, set routing, budgets and kill switches, and manage everyone's AI keys",
+    scope: "workspace",
+  },
+  {
+    key: "ai:use",
+    name: "Use AI",
+    description: "Create personal AI keys and use the company's AI from coding tools and the agent",
+    scope: "workspace",
+  },
+  {
+    key: "ai:audit:read",
+    name: "Read the AI audit log",
+    description: "See who changed the AI gateway's settings and everyone's AI usage",
+    scope: "workspace",
+  },
 ];
 
 export type SystemRoleName = "admin" | "member" | "guest";

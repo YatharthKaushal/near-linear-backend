@@ -90,6 +90,25 @@ whatever `.env` points `MONGODB_URI` at. There's no separate test database conve
 that write real documents use a throwaway, uniquely-prefixed `workspaceId` and clean up in
 `afterAll` so they don't collide with or leave junk in seeded dev data.
 
+## AI gateway (`services/ai-gateway`)
+
+A separate package in this repository, **not part of this server's build or tests**: a standalone Node process
+that holds the company's AI provider API keys, hands each person a personal key for Claude Code / Codex / the
+in-app agent, routes and fails over between providers, enforces budgets and kill switches, and meters spend.
+It has its own `package.json` (`cd services/ai-gateway && npm ci && npm test`) and runs beside this server as
+exactly one instance, because it keeps a SQLite file and in-memory limits where this server is built to run
+several instances.
+
+It touches this backend in two places only:
+
+* it asks `GET /auth/me` who a session is, and reads the workspace-wide attributes `ai:admin`, `ai:use` and
+  `ai:audit:read`. These are defined in `src/core/authz/catalogue.ts` (the admin role holds them), so **deploy
+  this server before the gateway**, or nobody is a gateway admin until it is;
+* it shares this server's fixed IP, which is what providers see.
+
+`/auth/*` is rate limited per address (200 / 15 min) and every gateway lookup comes from one address; the
+gateway caches and de-duplicates them. See `services/ai-gateway/README.md` and `docs/RUNBOOK.md`.
+
 ## Module pattern (from Phase 2 onward)
 
 Every business module under `src/modules/<name>/` follows the same five-file shape, each layer
