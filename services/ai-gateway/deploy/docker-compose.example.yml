@@ -1,0 +1,30 @@
+# ALTERNATIVE, not the main path. The main path is a systemd service on the PMS server with its fixed IP
+# (deploy/ai-gateway.service, docs/RUNBOOK.md). Use this only if the gateway has to run somewhere that
+# does not own the fixed address: the gateway plus a Squid egress proxy on one host.
+# The static IP is a property of THIS HOST (an elastic IP / reserved address / NAT egress), not of
+# these containers. See docs/RUNBOOK.md. Not run against real providers.
+services:
+  squid:
+    image: ubuntu/squid:latest
+    restart: unless-stopped
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+    networks: [internal]
+  gateway:
+    build: ..
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      EGRESS_PROXY_URL: http://squid:3128
+      HOST: 0.0.0.0
+      DATABASE_PATH: /data/gateway.db
+    volumes:
+      - gateway-data:/data
+    ports:
+      - "8787:8787" # put TLS (Caddy, nginx, a load balancer) in front of this
+    depends_on: [squid]
+    networks: [internal]
+volumes:
+  gateway-data:
+networks:
+  internal:

@@ -1,0 +1,28 @@
+{
+  "name": "ninehawk-ai-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "API-key AI gateway for Ninehawk PMS: credential vault, router with failover, metering, budgets and static-IP egress.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node --import tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "gen-key": "node -e \"console.log(require('node:crypto').randomBytes(32).toString('base64'))\""
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.10.0",
+    "tsx": "^4.19.0",
+    "undici": "^7.0.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.6.0"
+  }
+}

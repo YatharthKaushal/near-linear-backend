@@ -1,0 +1,40 @@
+# Example systemd unit: run the gateway as its own process on the same server as the PMS backend.
+# Not run in the environment this was written in. See docs/RUNBOOK.md for the steps around it.
+#
+#   sudo cp deploy/ai-gateway.service /etc/systemd/system/ai-gateway.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ai-gateway
+#
+# Layout assumed:
+#   /opt/ai-gateway             this package (services/ai-gateway from the backend repo), `npm ci --omit=dev` run in it
+#   /var/lib/ai-gateway         the SQLite database. Outside the code folder so a deploy never empties it
+#   /etc/ai-gateway/env         the settings (copy of .env.example, filled in). chmod 600, owned by root
+[Unit]
+Description=Ninehawk AI gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aigateway
+Group=aigateway
+WorkingDirectory=/opt/ai-gateway
+EnvironmentFile=/etc/ai-gateway/env
+Environment=NODE_ENV=production
+Environment=DATABASE_PATH=/var/lib/ai-gateway/gateway.db
+# Adjust if node is installed elsewhere (`command -v node`). Node 20.6 or newer.
+ExecStart=/usr/bin/node --import tsx src/index.ts
+Restart=always
+RestartSec=3
+# The process stops on SIGTERM; give in-flight streams a moment to finish.
+TimeoutStopSec=20
+
+# Hardening: it needs the network and its own data folder, nothing else.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ai-gateway
+StateDirectory=ai-gateway
+
+[Install]
+WantedBy=multi-user.target
