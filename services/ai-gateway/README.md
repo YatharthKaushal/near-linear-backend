@@ -49,7 +49,7 @@ auth files. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 cd services/ai-gateway
 npm install
 cp .env.example .env          # fill in GATEWAY_MASTER_KEY (npm run gen-key), PMS_ORIGIN, ALLOWED_WORKSPACES, ALLOWED_ORIGINS
-node --env-file=.env --import tsx src/index.ts     # or: npm run dev
+node --env-file=.env --import tsx src/index.ts     # `npm run dev` does NOT read .env: export the variables in your shell first
 npm test                      # 100+ tests against mock providers and a fake PMS; needs no real keys
 npm run typecheck
 ```
