@@ -256,6 +256,29 @@ describe("configuration", () => {
     assert.deepEqual(loadConfig({ ...base, PMS_ORIGIN: "https://pms.example.com", ALLOWED_WORKSPACES: "acme" }).allowedWorkspaces, ["acme"]);
     assert.deepEqual(loadConfig({ ...base, PMS_ORIGIN: "https://pms.example.com", ALLOWED_WORKSPACES: "*" }).allowedWorkspaces, ["*"]);
   });
+  it("treats blank values, as copied from .env.example, as not set", () => {
+    const cfg = loadConfig({
+      ...base,
+      PMS_ORIGIN: "",
+      ADMIN_BOOTSTRAP_TOKEN: "",
+      EGRESS_PROXY_URL: "",
+      EXPECTED_EGRESS_IP: "   ",
+      PUBLIC_BASE_URL: "",
+      ADMIN_ROLES: "",
+      GATEWAY_MASTER_KEY_PREVIOUS: "",
+      PORT: "",
+    });
+    assert.equal(cfg.pmsOrigin, undefined);
+    assert.equal(cfg.adminBootstrapToken, undefined);
+    assert.equal(cfg.egressProxyUrl, undefined);
+    assert.equal(cfg.expectedEgressIp, undefined);
+    assert.equal(cfg.publicBaseUrl, undefined);
+    assert.equal(cfg.previousMasterKey, undefined);
+    assert.deepEqual(cfg.adminRoles, []);
+    assert.equal(cfg.port, 8787);
+    // A blank master key is the same as a missing one, and still refuses to start.
+    assert.throws(() => loadConfig({ GATEWAY_MASTER_KEY: "" }), /GATEWAY_MASTER_KEY/);
+  });
   it("rejects a bootstrap token that is too short to be safe", () => {
     assert.throws(() => loadConfig({ ...base, ADMIN_BOOTSTRAP_TOKEN: "short" }), /ADMIN_BOOTSTRAP_TOKEN/);
   });

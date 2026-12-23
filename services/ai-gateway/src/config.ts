@@ -20,7 +20,7 @@ const schema = z.object({
   DATABASE_PATH: z.string().default("./data/gateway.db"),
 
   /** base64 of 32 random bytes. `npm run gen-key` prints one. */
-  GATEWAY_MASTER_KEY: z.string().min(1, "GATEWAY_MASTER_KEY is required"),
+  GATEWAY_MASTER_KEY: z.string({ error: "GATEWAY_MASTER_KEY is required. Run \"npm run gen-key\"." }).min(1, "GATEWAY_MASTER_KEY is required"),
   /** Old master key, kept only while re-wrapping stored secrets after a rotation. */
   GATEWAY_MASTER_KEY_PREVIOUS: z.string().optional(),
 
@@ -111,7 +111,11 @@ function decodeKey(value: string, name: string): Buffer {
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
-  const parsed = schema.safeParse(env);
+  // A blank `KEY=` line (as in .env.example, or a systemd EnvironmentFile) means "not set". Without
+  // this, `node --env-file=.env` hands the schema empty strings and the gateway refuses to start on
+  // ADMIN_BOOTSTRAP_TOKEN= or EGRESS_PROXY_URL=. A value that is present but wrong is still rejected.
+  const present = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined && value.trim() !== ""));
+  const parsed = schema.safeParse(present);
   if (!parsed.success) {
     const lines = parsed.error.issues.map((i) => `  ${i.path.join(".") || "(root)"}: ${i.message}`);
     throw new Error(`Invalid gateway configuration:\n${lines.join("\n")}`);
