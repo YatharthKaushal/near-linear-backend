@@ -5,6 +5,7 @@ import type {
   CredentialRow,
   FlowKeyRow,
   GroupBy,
+  RoutingGroup,
   UsageEvent,
   UsageFilter,
   UsageGroup,
@@ -44,6 +45,7 @@ export interface Store {
   insertUsage(event: UsageEvent): void;
   sumUsage(filter: UsageFilter): UsageSum;
   usageGroups(filter: UsageFilter, groupBy: GroupBy, limit: number): UsageGroup[];
+  routingGroups(filter: UsageFilter): RoutingGroup[];
   listUsage(filter: UsageFilter, limit: number, beforeId?: number): UsageRow[];
   purgeUsageBefore(ts: number): number;
 

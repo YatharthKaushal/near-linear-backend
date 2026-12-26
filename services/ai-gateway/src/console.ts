@@ -4,6 +4,7 @@ import { request } from "undici";
 import { z } from "zod";
 import { runChat } from "./agent.ts";
 import type { Deps } from "./context.ts";
+import { priceFor } from "./cost.ts";
 import { PROVIDER_IDS, type ProviderId } from "./config.ts";
 import { checkEgress } from "./egress.ts";
 import { clientIp, HttpError, readBody, sendJson } from "./httpUtil.ts";
@@ -12,6 +13,7 @@ import { generateKey } from "./keys.ts";
 import { upstreamAuthHeaders } from "./providers.ts";
 import { dayStart, monthStart } from "./router.ts";
 import {
+  autoRouteSchema,
   killSwitchSchema,
   policySchema,
   pricesSchema,
@@ -399,6 +401,11 @@ export async function handleConsole(deps: Deps, req: IncomingMessage, res: Serve
       });
       return;
     }
+    if (root === "usage" && second === "routing" && method === "GET") {
+      mustAudit(p);
+      ok(res, deps.store.routingGroups(usageFilter(p, q, now)));
+      return;
+    }
     if (root === "usage" && second === "events" && method === "GET") {
       mustAudit(p);
       const filter = usageFilter(p, q, now);
@@ -564,6 +571,28 @@ export async function handleConsole(deps: Deps, req: IncomingMessage, res: Serve
         }
         deps.settings.setPolicy(value);
         audit(deps, p, req, "policy.update", "policy", { aliases: Object.keys(value.agent.aliases), strategy: value.agent.strategy });
+        ok(res, value);
+        return;
+      }
+    }
+    if (root === "autoroute") {
+      mustAdmin(p);
+      if (method === "GET") {
+        ok(res, deps.settings.autoRoute());
+        return;
+      }
+      if (method === "PUT") {
+        const value = await readJson(req, autoRouteSchema);
+        if (value.mode !== "off") {
+          if (value.model === "") throw new ApiError(400, "invalid", "Choose the OpenAI model that answers simple prompts");
+          // Without prices the routed spend would not count against budgets, and savings could not be shown.
+          for (const model of [value.model, value.classifier?.model]) {
+            if (model !== undefined && !priceFor(deps.settings.prices(), model)) throw new ApiError(400, "invalid", `Set a price for "${model}" first, under Model prices`);
+          }
+          if (!deps.router.hasCredential("openai")) throw new ApiError(400, "invalid", "Add an OpenAI API key first");
+        }
+        deps.settings.setAutoRoute(value);
+        audit(deps, p, req, "autoroute.update", "autoroute", { mode: value.mode, model: value.model, everyone: value.everyone, users: value.users.length, classifier: value.classifier?.model ?? null });
         ok(res, value);
         return;
       }

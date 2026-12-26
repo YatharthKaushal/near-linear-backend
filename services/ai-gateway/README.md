@@ -86,6 +86,26 @@ and `export NINEHAWK_AI_KEY=nhai_…`.
 Gemini CLI should work with `GOOGLE_GEMINI_BASE_URL=https://ai.example.com/google` and
 `GEMINI_API_KEY=nhai_…` (not tested).
 
+## Automatic routing (the prompt router)
+
+Off by default. When on, the gateway reads each prompt typed in Claude Code and lets an OpenAI model answer the
+simple ones; Claude Code cannot tell the difference. Set it up under **Settings → AI & Agents → Automatic routing**.
+
+* **Modes:** `off`; `shadow` (decide and record, Claude still answers: measures the saving at no risk); `on`.
+* **How it decides:** `codex:` or `claude:` at the start of a prompt wins. Otherwise a small model labels the prompt,
+  or keyword rules if none is set or it fails. Anything doubtful stays on Claude. One decision per prompt, kept for
+  all the requests Claude Code makes while working on it.
+* **What always stays on Claude:** long conversations (`maxContextTokens`: they are cached on Claude, so moving one can
+  cost more than it saves), small Claude models, and requests with no faithful translation (PDFs, provider-run tools,
+  stop sequences, structured output). The reason is recorded on every request.
+* **If OpenAI fails** before producing anything, Claude answers the same request. If it breaks off part way, the client
+  gets a retryable error and the retry goes to Claude.
+* **Savings** (`GET /console/usage/routing`) price the same tokens on the other model. This is an estimate: it cannot see
+  extra steps or redone work.
+* **Checked with** Claude Code 2.1.358 against a scripted stand-in for OpenAI. Not yet run against a real OpenAI model,
+  so answer quality is unmeasured. Claude Code may add request features this does not know; those requests stay on Claude.
+* Code: `src/autoroute.ts` (decide, serve), `src/translate.ts` (formats).
+
 ## Endpoints
 
 | Path | Who | What |
@@ -123,7 +143,7 @@ to boot on a bad value and says which).
 * **`ALLOWED_WORKSPACES` is mandatory with `PMS_ORIGIN`.** The gateway refuses to start without it, so
   a member or admin of some other PMS workspace cannot use or administer it. `*` means every workspace.
 * **Team budgets follow the team assignments an admin keeps in the console** (AI & Agents → Teams), not
-  PMS teams. The editor is a plain list of user ids.
+  PMS teams. "Fill in from PMS teams" copies them over.
 * **Behind Next's rewrite, the chat stream needs `Cache-Control: no-transform`.** The gateway sets it;
   without it the proxy gzips and buffers the stream and the answer arrives all at once. Keep that header
   if you put another proxy in front.

@@ -1,4 +1,5 @@
 import type { Dispatcher } from "undici";
+import type { AutoRouter } from "./autoroute.ts";
 import type { Budgets } from "./budget.ts";
 import type { Config } from "./config.ts";
 import type { Identity } from "./identity.ts";
@@ -17,6 +18,8 @@ export interface Deps {
   vault: Vault;
   settings: Settings;
   router: Router;
+  /** Decides, prompt by prompt, whether an OpenAI model may answer a Claude Code request. */
+  autoRouter: AutoRouter;
   budgets: Budgets;
   rate: RateLimiter;
   concurrency: ConcurrencyLimiter;

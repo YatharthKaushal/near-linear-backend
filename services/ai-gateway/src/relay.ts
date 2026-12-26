@@ -18,6 +18,8 @@ import {
   type GatewayErrorKind,
 } from "./providers.ts";
 import type { FlowKeyRow, Usage, UsageEvent } from "./types.ts";
+import { serveFromOpenAi, type Routed } from "./autoroute.ts";
+import { cleanForClaude, mayHoldOpenAiSteps } from "./translate.ts";
 import { credentialAad } from "./vault.ts";
 
 /** Maximum number of provider keys tried for one request. */
@@ -98,7 +100,7 @@ export interface RelayRoute {
  * Data plane. Authenticates the caller's gateway key, applies kill switch, rate, budget and model
  * policy, swaps in a stored provider key and relays the request. Bytes are not re-modelled: path,
  * query, unknown headers and the body go through unchanged (a model id is rewritten only when
- * policy says so), and the response is piped as it arrives, including status, error bodies and
+ * policy says so, or the prompt router is on: see autoroute.ts), and the response is piped as it arrives, including status, error bodies and
  * retry-after. Usage is read from a side copy of the stream.
  *
  * Failover happens only before the first response byte reaches the client. After that, a failure
@@ -163,6 +165,7 @@ export async function relay(deps: Deps, req: IncomingMessage, res: ServerRespons
   });
 
   let event: UsageEvent | undefined;
+  let fellBack = false;
   const teamId = settings.teamOf(keyRow.userId) ?? keyRow.teamId;
   const base = {
     requestId,
@@ -213,6 +216,8 @@ export async function relay(deps: Deps, req: IncomingMessage, res: ServerRespons
     const policy = settings.policy();
     const team = teamId ? policy.teamOverrides[teamId] : undefined;
     const denied = [...policy.deniedModels, ...(team?.deniedModels ?? [])];
+    const modelAllowed = (id: string): boolean =>
+      !denied.some((prefix) => id.startsWith(prefix)) && (policy.allowedModels.length === 0 || policy.allowedModels.some((prefix) => id.startsWith(prefix)));
     const hasModelRules =
       policy.allowedModels.length > 0 ||
       denied.length > 0 ||
@@ -232,11 +237,7 @@ export async function relay(deps: Deps, req: IncomingMessage, res: ServerRespons
     if (model !== undefined) {
       const rewrites = { ...policy.rewrites, ...(team?.rewrites ?? {}), ...(verdict.degrade ? policy.degradeRewrites : {}) };
       const effective = rewrites[model] ?? model;
-      if (denied.some((prefix) => effective.startsWith(prefix))) {
-        fail("forbidden", `Model ${effective} is not enabled for your workspace`);
-        return;
-      }
-      if (policy.allowedModels.length > 0 && !policy.allowedModels.some((prefix) => effective.startsWith(prefix))) {
+      if (!modelAllowed(effective)) {
         fail("forbidden", `Model ${effective} is not enabled for your workspace`);
         return;
       }
@@ -249,6 +250,51 @@ export async function relay(deps: Deps, req: IncomingMessage, res: ServerRespons
         }
         model = effective;
       }
+    }
+
+    // --- prompt router: may an OpenAI model answer this one? ---------------
+    let routed: Routed | undefined;
+    const autoRoute = settings.autoRoute();
+    if (provider === "anthropic" && method === "POST" && upstreamPath === "/v1/messages" && model !== undefined && body) {
+      routed = await deps.autoRouter.route(deps, {
+        config: autoRoute,
+        body: parsed,
+        bodyBytes: body.length,
+        model,
+        keyId: keyRow.id,
+        requestId,
+        modelAllowed,
+        who: { requestId, workspaceId: keyRow.workspaceId, userId: keyRow.userId, teamId, flowKeyId: keyRow.id },
+      });
+      if (routed) log.info("prompt router", { requestId, mode: autoRoute.mode, to: routed.decision.to, reason: routed.decision.reason });
+      if (routed?.payload && autoRoute.mode === "on") {
+        const wantsStream = (parsed as { stream?: unknown }).stream === true;
+        const served = await serveFromOpenAi(deps, res, routed.payload, {
+          requestId,
+          model: autoRoute.model,
+          wantsStream,
+          startedAt,
+          signal: abort.signal,
+          abort: () => abort.abort(),
+        });
+        if (typeof served !== "string") {
+          if (served.outcome === "upstream_stream_error") deps.autoRouter.stayOnClaude(deps, routed.turn, "openai_broke_off");
+          event = {
+            ...finishEvent(deps, base, { ...served, startedAt, attempts: 1, provider: "openai", model: served.usage?.model ?? autoRoute.model, stream: wantsStream }),
+            route: "openai",
+            routeReason: routed.decision.reason,
+            altCostUsd: served.usage ? costUsd(settings.prices(), model, served.usage) : null,
+          };
+          return;
+        }
+        routed = { turn: routed.turn, decision: deps.autoRouter.stayOnClaude(deps, routed.turn, served) };
+        fellBack = true;
+      }
+    }
+    // Steps an OpenAI model took earlier in this conversation carry data Anthropic would refuse. This
+    // applies with the router off too, so such a conversation can always be continued.
+    if (provider === "anthropic" && body && parsed !== undefined && mayHoldOpenAiSteps(body) && cleanForClaude(parsed)) {
+      body = Buffer.from(JSON.stringify(parsed), "utf8");
     }
 
     // --- pick a provider key and call upstream -----------------------------
@@ -391,6 +437,12 @@ export async function relay(deps: Deps, req: IncomingMessage, res: ServerRespons
         usage,
         ttfbMs,
       });
+      if (routed) {
+        const shadow = routed.decision.to === "openai";
+        event.route = shadow ? "shadow" : fellBack ? "fallback" : "claude";
+        event.routeReason = routed.decision.reason;
+        if (shadow && usage) event.altCostUsd = costUsd(settings.prices(), autoRoute.model, usage);
+      }
     }
   } catch (error) {
     log.error("relay error", { requestId, error: error instanceof Error ? error.message : String(error) });

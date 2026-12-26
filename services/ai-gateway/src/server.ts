@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { AutoRouter } from "./autoroute.ts";
 import { Budgets } from "./budget.ts";
 import { PROVIDER_IDS, type Config } from "./config.ts";
 import { handleConsole } from "./console.ts";
@@ -52,6 +53,7 @@ export function createGateway(cfg: Config, overrides: Partial<Deps> = {}): Gatew
     vault,
     settings: overrides.settings ?? new Settings(store, now),
     router: overrides.router ?? new Router(store, now),
+    autoRouter: overrides.autoRouter ?? new AutoRouter(),
     budgets: overrides.budgets ?? new Budgets(store, now),
     rate: overrides.rate ?? new RateLimiter(cfg.rateLimitRpm, now),
     concurrency: overrides.concurrency ?? new ConcurrencyLimiter(cfg.maxConcurrentPerKey),
