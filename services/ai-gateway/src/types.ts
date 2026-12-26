@@ -60,7 +60,8 @@ export interface BudgetRow {
   updatedAt: number;
 }
 
-export type Surface = ProviderId | "agent";
+/** "router" is the prompt router's own classifier calls. */
+export type Surface = ProviderId | "agent" | "router";
 
 export interface UsageEvent {
   ts: number;
@@ -85,6 +86,25 @@ export interface UsageEvent {
   latencyMs: number;
   ttfbMs: number | null;
   attempts: number;
+  /**
+   * What the prompt router did: "openai" (answered there), "shadow" (would have been), "claude" (kept),
+   * "fallback" (tried OpenAI, Claude answered) or "classifier" (its own call). Null when it was not involved.
+   */
+  route?: string | null;
+  routeReason?: string | null;
+  /** The same tokens priced on the model not used, for "openai" and "shadow" rows. */
+  altCostUsd?: number | null;
+}
+
+export interface RoutingGroup {
+  route: string;
+  reason: string;
+  requests: number;
+  costUsd: number;
+  altCostUsd: number;
+  /** Requests with both prices known: the only ones `comparedCostUsd` and `altCostUsd` cover. */
+  compared: number;
+  comparedCostUsd: number;
 }
 
 export interface UsageRow extends UsageEvent {
@@ -207,6 +227,24 @@ const price = z.object({
 export const pricesSchema = z.record(z.string().min(1).max(200), price);
 export type Prices = z.infer<typeof pricesSchema>;
 export type Price = z.infer<typeof price>;
+
+/** The prompt router (autoroute.ts). */
+export const autoRouteSchema = z.object({
+  /** shadow = decide and record, but Claude still answers everything. */
+  mode: z.enum(["off", "shadow", "on"]).default("off"),
+  everyone: z.boolean().default(false),
+  /** Pilot users, when `everyone` is false. */
+  users: z.array(z.string().min(1).max(200)).max(1000).default([]),
+  /** OpenAI model that answers the simple prompts. Empty until an admin picks one. */
+  model: z.string().trim().max(200).default(""),
+  reasoningEffort: z.enum(["minimal", "low", "medium", "high"]).nullable().default("low"),
+  /** Small model that labels each prompt. Null = keyword rules only. */
+  classifier: z.object({ provider: z.enum(["anthropic", "openai"]), model: z.string().trim().min(1).max(200) }).nullable().default(null),
+  /** Only requests for these models (by prefix) are considered. */
+  fromModels: z.array(z.string().min(1).max(200)).max(50).default(["claude-opus", "claude-sonnet", "claude-fable"]),
+  maxContextTokens: z.number().int().min(1000).max(1_000_000).default(60_000),
+});
+export type AutoRoute = z.infer<typeof autoRouteSchema>;
 
 export const teamsSchema = z.record(z.string().min(1).max(200), z.string().min(1).max(100));
 

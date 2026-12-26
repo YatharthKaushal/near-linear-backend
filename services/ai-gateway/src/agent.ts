@@ -16,8 +16,8 @@ import { credentialAad } from "./vault.ts";
 /**
  * The Flow agent's own chat endpoint. Unlike the coding-client relay, this one speaks a small
  * provider-neutral shape, so an alias such as "flow/balanced" can be served by whichever provider
- * the policy lists first that has a healthy key. Cross-provider routing is only possible here:
- * Claude Code and Codex speak one provider's protocol and are never moved to another.
+ * the policy lists first that has a healthy key. Coding clients speak
+ * one provider's protocol and are only ever moved to another by the prompt router (autoroute.ts).
  */
 
 const chatSchema = z.object({

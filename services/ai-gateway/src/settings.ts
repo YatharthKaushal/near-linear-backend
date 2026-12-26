@@ -1,10 +1,12 @@
 import type { Store } from "./store.ts";
 import {
+  autoRouteSchema,
   defaultPolicy,
   killSwitchSchema,
   policySchema,
   pricesSchema,
   teamsSchema,
+  type AutoRoute,
   type KillSwitch,
   type Policy,
   type Prices,
@@ -64,6 +66,14 @@ export class Settings {
 
   setTeams(value: Record<string, string>): void {
     this.write("teams", value);
+  }
+
+  autoRoute(): AutoRoute {
+    return this.read("autoroute", (raw) => autoRouteSchema.parse(raw ?? {}));
+  }
+
+  setAutoRoute(value: AutoRoute): void {
+    this.write("autoroute", value);
   }
 
   killSwitch(): KillSwitch {

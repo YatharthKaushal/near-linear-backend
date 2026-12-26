@@ -9,6 +9,7 @@ import type {
   CredentialRow,
   FlowKeyRow,
   GroupBy,
+  RoutingGroup,
   UsageEvent,
   UsageFilter,
   UsageGroup,
@@ -107,6 +108,11 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX audit_ts ON audit_events(ts);
   `,
+  `
+  ALTER TABLE usage_events ADD COLUMN route TEXT;
+  ALTER TABLE usage_events ADD COLUMN route_reason TEXT;
+  ALTER TABLE usage_events ADD COLUMN alt_cost_usd REAL;
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -180,6 +186,9 @@ const usageFromRow = (r: Row): UsageRow => ({
   latencyMs: r.latency_ms as number,
   ttfbMs: (r.ttfb_ms as number | null) ?? null,
   attempts: r.attempts as number,
+  route: (r.route as string | null) ?? null,
+  routeReason: (r.route_reason as string | null) ?? null,
+  altCostUsd: (r.alt_cost_usd as number | null) ?? null,
 });
 
 const COLUMN: Record<keyof CredentialPatch, string> = {
@@ -385,12 +394,12 @@ export class SqliteStore implements Store {
       .prepare(
         `INSERT INTO usage_events (ts, request_id, workspace_id, user_id, team_id, flow_key_id, surface, alias,
            provider, credential_id, model, status, outcome, stream, input, output, cache_read, cache_write,
-           cost_usd, latency_ms, ttfb_ms, attempts)
+           cost_usd, latency_ms, ttfb_ms, attempts, route, route_reason, alt_cost_usd)
          VALUES (@ts, @requestId, @workspaceId, @userId, @teamId, @flowKeyId, @surface, @alias,
            @provider, @credentialId, @model, @status, @outcome, @stream, @input, @output, @cacheRead, @cacheWrite,
-           @costUsd, @latencyMs, @ttfbMs, @attempts)`,
+           @costUsd, @latencyMs, @ttfbMs, @attempts, @route, @routeReason, @altCostUsd)`,
       )
-      .run({ ...e, stream: e.stream ? 1 : 0 });
+      .run({ route: null, routeReason: null, altCostUsd: null, ...e, stream: e.stream ? 1 : 0 });
   }
 
   sumUsage(filter: UsageFilter): UsageSum {
@@ -438,6 +447,21 @@ export class SqliteStore implements Store {
         unpricedRequests: r.unpriced as number,
       };
     });
+  }
+
+  routingGroups(filter: UsageFilter): RoutingGroup[] {
+    const w = where(filter);
+    const both = "cost_usd IS NOT NULL AND alt_cost_usd IS NOT NULL";
+    return this.db
+      .prepare(
+        `SELECT route, COALESCE(route_reason, '') AS reason, COUNT(*) AS requests, COALESCE(SUM(cost_usd), 0) AS costUsd,
+                COALESCE(SUM(CASE WHEN ${both} THEN 1 ELSE 0 END), 0) AS compared,
+                COALESCE(SUM(CASE WHEN ${both} THEN cost_usd END), 0) AS comparedCostUsd,
+                COALESCE(SUM(CASE WHEN ${both} THEN alt_cost_usd END), 0) AS altCostUsd
+         FROM usage_events ${w.sql ? `${w.sql} AND` : "WHERE"} route IS NOT NULL
+         GROUP BY route, reason ORDER BY requests DESC`,
+      )
+      .all(...w.params) as RoutingGroup[];
   }
 
   listUsage(filter: UsageFilter, limit: number, beforeId?: number): UsageRow[] {
